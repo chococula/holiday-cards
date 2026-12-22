@@ -20,6 +20,8 @@
   input { flex:1 1 180px; min-width:0; }
   .export { text-decoration:none; }
   #notice { background:var(--yes); color:#fff; padding:10px 14px; border-radius:8px; margin-bottom:12px; }
+  .choose { margin:2px 0 4px; }
+  .badge { background:var(--yes); color:#fff; border-radius:6px; padding:1px 7px; margin-left:6px; font-size:12px; white-space:nowrap; }
   .undo { margin-left:12px; min-height:32px; padding:2px 10px; background:transparent; color:#fff; border-color:#fff; }
   #error { background:var(--no); color:#fff; padding:10px 14px; border-radius:8px; margin-bottom:12px; }
   .person { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px; margin-bottom:10px; display:flex; flex-wrap:wrap; gap:12px 24px; justify-content:space-between; }
@@ -305,10 +307,31 @@ function question(person, field, label) {
   return row;
 }
 
+// 예전 주소를 최근 것부터 보여주고, 어느 것이 최신인지 고르게 한다.
+const oldAddressLines = p => (p.oldAddresses || []).slice().reverse().map(o => {
+  const button = el("button", { textContent: "최신으로 선택", type: "button", className: "edit choose" });
+  button.setAttribute("aria-label", `${p.name}, ${o.address} 주소를 최신으로 선택`);
+  button.onclick = async () => {
+    button.disabled = true;
+    try {
+      await api("/api/address", { year: p.year, id: p.id, address: o.address });
+      showError();
+      showNotice(`${p.name}: 최신 주소를 '${o.address}'(으)로 정했습니다.`);
+    } catch (error) {
+      button.disabled = false;
+      showError(error.message);
+    }
+  };
+  return el("div", { className: "sub old" }, `이전 주소: ${o.address} (${o.until}까지) `, button);
+});
+const latestBadge = p => p.oldAddresses?.length ? [el("span", { textContent: "최신", className: "badge" })] : [];
+
 function card(person) {
   const info = el("div", { className: "info" }, el("strong", { textContent: person.name }));
-  for (const [key, value] of person.details)
-    info.append(el("div", { className: "sub", textContent: `${key}: ${value}${key === "주소" && person.addressAt ? ` (업데이트 ${person.addressAt})` : ""}` }));
+  for (const [key, value] of person.details) {
+    info.append(el("div", { className: "sub", textContent: `${key}: ${value}${key === "주소" && person.addressAt ? ` (업데이트 ${person.addressAt})` : ""}` }, ...(key === "주소" ? latestBadge(person) : [])));
+    if (key === "주소") info.append(...oldAddressLines(person));
+  }
   if (isWeb) {
     const edit = el("button", { textContent: "수정", className: "edit", type: "button" });
     edit.setAttribute("aria-label", `${person.name} 수정`);
@@ -350,7 +373,7 @@ function table(people) {
     el("td", {}, isWeb ? el("button", { textContent: p.name, className: "link", type: "button", title: "수정", onclick: () => openForm(p) }) : p.name),
     ...(isWeb ? [el("td", { textContent: p.year })] : []),
     isWeb ? pick(p, "owner", "Owner") : el("td", { textContent: answer(p, "owner") || "미정", className: answer(p, "owner") ? "" : "none" }),
-    el("td", { textContent: detail(p, "주소"), className: "address" }),
+    el("td", { className: "address" }, detail(p, "주소"), ...latestBadge(p), ...oldAddressLines(p)),
     ...(isWeb ? [el("td", { textContent: p.addressAt || "-" })] : []),
     ...columns.map(key => isWeb ? pick(p, FIELDS[key], key) : mark(p.status[key])),
     ...(isWeb ? [pick(p, "followup", "Follow up")] : []),

@@ -64,7 +64,7 @@ function view() {
   const everyone = Object.values(data).flat();
   const labels = labelsOf(everyone);
   const show = y => data[y].map(r => ({
-    id: r.id, year: y, addressAt: r.addressAt || "",
+    id: r.id, year: y, addressAt: r.addressAt || "", oldAddresses: r.oldAddresses || [],
     name: r.name || "(이름 없음)",
     details: [["주소", r.address], ...labels.map(l => [l, r.other[l]])].filter(d => d[1]),
     missing: ["name", "address"].filter(k => !r[k]),
@@ -158,6 +158,7 @@ async function connect(user) {
     $("login").hidden = true;
     $("app").hidden = $("webControls").hidden = false;
     if (!empty) dropSaved();
+    backfillAddresses().catch(() => {}); // 실패하면 다음에 열 때 다시 한다.
     ensureDaily().catch(() => {}); // 실패하면 다음 저장 때 다시 시도한다.
   };
   const listened = new Set();
@@ -191,8 +192,48 @@ const LABELS = { name: "이름", address: "주소" };
 
 const entry = (type, person, name, extra = {}) => ({ at: serverTimestamp(), by: email, type, person, name, changes: [], ...extra });
 
+// 주소가 바뀌면 바뀐 날짜와 예전 주소를 함께 남긴다: oldAddresses = [{ address, until, since }]
+function moveAddress(record, address, day) {
+  const old = [...(record.oldAddresses || [])], last = old.at(-1);
+  if (last?.until === day && !last.picked) {
+    // 같은 날 다시 고친 것은 오타 수정으로 보고, 그날 처음의 주소만 예전 주소로 둔다.
+    if (last.address === address) return { addressAt: last.since, oldAddresses: old.slice(0, -1) };
+  } else if (record.address) old.push({ address: record.address, until: day, since: record.addressAt || "" });
+  return { addressAt: day, oldAddresses: old };
+}
+
+// 예전 주소 중 하나를 최신으로 고르면 둘을 맞바꾼다. 어느 주소도 지우지 않는다.
+function pickAddress(record, address, day) {
+  const old = (record.oldAddresses || []).filter(o => o.address !== address);
+  if (record.address) old.push({ address: record.address, until: day, since: record.addressAt || "", picked: true });
+  return { addressAt: day, oldAddresses: old };
+}
+
+// 이 기능이 생기기 전에 바꾼 주소는 변경 기록에서 한 번만 찾아 채운다.
+async function backfillAddresses() {
+  const marker = doc(yearDocs, String(YEAR));
+  if ((await getDocFromServer(marker)).data()?.addressBackfill) return;
+  const moves = {};
+  const edits = (await getDocsFromServer(query(history, where("type", "==", "edit")))).docs.map(d => d.data())
+    .sort((a, b) => a.at.toMillis() - b.at.toMillis());
+  for (const e of edits) {
+    const c = e.changes.find(c => c.label === LABELS.address);
+    if (!c) continue;
+    const key = `${e.year || YEAR}/${e.person}`;
+    const record = { ...moves[key], address: c.from };
+    moves[key] = { ...moveAddress(record, c.to, dayOf(e.at.toDate())), address: c.to, y: e.year || YEAR, id: e.person };
+  }
+  for (const { y, id, address, addressAt, oldAddresses } of Object.values(moves)) {
+    await runTransaction(db, async tx => {
+      const ref = doc(peopleOf(y), id), current = await tx.get(ref);
+      if (current.exists() && !current.data().oldAddresses && current.data().address === address) tx.update(ref, { addressAt, oldAddresses });
+    });
+  }
+  await runTransaction(db, async tx => { tx.set(marker, { addressBackfill: true }, { merge: true }); });
+}
+
 // 가족이 동시에 고쳐도 서로의 답을 지우지 않도록 바뀐 항목만 쓴다.
-async function change(y, id, plan) {
+async function change(y, id, plan, move = moveAddress) {
   const ref = doc(peopleOf(y), id);
   await runTransaction(db, async tx => {
     const current = await tx.get(ref);
@@ -204,7 +245,8 @@ async function change(y, id, plan) {
     if (!(current.data().v >= VERSION)) tx.update(ref, { v: VERSION, status: record.status });
     tx.update(ref, ...items.flatMap(([group, key, value]) => [group ? new FieldPath(group, key) : new FieldPath(key), value]));
     // 주소가 실제로 바뀐 날만 기록한다.
-    if (items.some(([group, key]) => !group && key === "address")) tx.update(ref, { addressAt: dayOf(new Date()) });
+    const moved = items.find(([group, key]) => !group && key === "address");
+    if (moved) tx.update(ref, move(record, moved[2], dayOf(new Date())));
     tx.set(doc(history), entry("edit", id, record.name, {
       year: y,
       changes: items.map(item => ({ label: item[0] ? labelOf(item[1]) : LABELS[item[1]], from: read(item), to: item[2] })),
@@ -267,6 +309,12 @@ const actions = {
   "/api/edit": async ({ year: y, id, values, before }) => {
     const changed = Object.entries(trimmed(values)).filter(([col, v]) => v !== (before[col] || ""));
     await change(y, id, () => changed.map(([col, v]) => itemOf(col, v)));
+  },
+  "/api/address": async ({ year: y, id, address }) => {
+    await change(y, id, record => {
+      if (!record.oldAddresses?.some(o => o.address === address)) throw new Error("다른 기기에서 주소가 바뀌었습니다. 다시 확인해 주세요.");
+      return [["", "address", address]];
+    }, pickAddress);
   },
   "/api/delete": async ({ year: y, id }) => {
     const ref = doc(peopleOf(y), id);
@@ -581,8 +629,8 @@ function download(name, data, type = "application/octet-stream") {
 
 function tableOf(chosen, y) {
   const labels = labelsOf(chosen), years = yearKeysOf(chosen, y);
-  return [["연도", "이름", "Owner", "주소", ADDRESS_AT, FOLLOW_UP, ...labels, ...years],
-    ...chosen.map(r => [String(y), r.name, r.status[OWNER] || "", r.address, r.addressAt || "", r.status[FOLLOW_UP] || "", ...labels.map(l => r.other[l] || ""), ...years.map(y => r.status[y] || "")])];
+  return [["연도", "이름", "Owner", "주소", ADDRESS_AT, "이전 주소", FOLLOW_UP, ...labels, ...years],
+    ...chosen.map(r => [String(y), r.name, r.status[OWNER] || "", r.address, r.addressAt || "", (r.oldAddresses || []).map(o => `${o.address} (${o.until}까지)`).join(" / "), r.status[FOLLOW_UP] || "", ...labels.map(l => r.other[l] || ""), ...years.map(y => r.status[y] || "")])];
 }
 
 async function saveExcel(table, name) {
