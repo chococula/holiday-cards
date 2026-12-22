@@ -1,10 +1,12 @@
 // 웹 버전: 명단은 Firestore에 있고, Excel 읽기와 쓰기는 브라우저 안의 Python(holiday_cards.py)이 한다.
-import { collection, doc, FieldPath, getDocsFromServer, limit, onSnapshot, orderBy, query, runTransaction, serverTimestamp, where, writeBatch } from "./vendor/firebase-firestore.js";
+import { collection, doc, FieldPath, getDocFromServer, getDocsFromServer, limit, onSnapshot, orderBy, query, runTransaction, serverTimestamp, where, writeBatch } from "./vendor/firebase-firestore.js";
 import { db, login, logout, onUser } from "./cloud.js";
 
 const $ = id => document.getElementById(id);
 const people = collection(db, "people");
 const history = collection(db, "history"); // 누가 언제 무엇을 바꿨는지. 명단과 항상 함께 저장된다.
+const versions = collection(db, "versions"); // 날짜별로 확정한 전체 명단의 목록
+const versionData = collection(db, "versionData"); // 각 버전의 실제 내용
 let email = "";
 const OWNER = "누구 컨택";
 const now = new Date();
@@ -29,15 +31,15 @@ let records = []; // DB의 현재 내용: { id, name, address, status, other, or
 let stop = null, first = true;
 
 // ---------- DB → 화면 ----------
-function view() {
-  const labels = [...new Set(records.flatMap(r => Object.keys(r.other)))];
+function view(records_ = records) {
+  const labels = [...new Set(records_.flatMap(r => Object.keys(r.other)))];
   const years = new Set([COLUMNS.received, COLUMNS.sent, COLUMNS.send, COLUMNS.done]);
-  for (const r of records) for (const key of Object.keys(r.status)) if (key !== OWNER) years.add(key);
+  for (const r of records_) for (const key of Object.keys(r.status)) if (key !== OWNER) years.add(key);
   return {
     year: YEAR, file: "온라인 명단", columns: COLUMNS, years: [...years].sort(),
     fields: [{ col: "name", label: "이름", kind: "name" }, { col: "address", label: "주소", kind: "address" },
       ...labels.map(label => ({ col: "other:" + label, label, kind: "other" }))],
-    people: records.map(r => ({
+    people: records_.map(r => ({
       id: r.id,
       name: r.name || "(이름 없음)",
       details: [["주소", r.address], ...labels.map(l => [l, r.other[l]])].filter(d => d[1]),
@@ -47,6 +49,9 @@ function view() {
     })),
   };
 }
+
+const toRecords = snapshot => snapshot.docs.map(d => ({ ...upgrade(d.data()), id: d.id }))
+  .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
 
 function connect(user) {
   first = true;
@@ -58,8 +63,7 @@ function connect(user) {
     $("userName").textContent = snapshot.metadata.fromCache
       ? "연결이 끊겼습니다. 다시 연결되면 자동으로 최신 내용으로 바뀝니다."
       : `${email} · 온라인에 바로 저장되고 항상 최신 내용이 보입니다.`;
-    records = snapshot.docs.map(d => ({ ...upgrade(d.data()), id: d.id }))
-      .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
+    records = toRecords(snapshot);
     window.receive(view());
     if (first) {
       first = false;
@@ -67,6 +71,7 @@ function connect(user) {
       $("app").hidden = false;
       $("webControls").hidden = false;
       if (!records.length) openImport();
+      ensureDaily().catch(() => {}); // 실패하면 다음 저장 때 다시 시도한다.
     }
   }, error => {
     stop = null;
@@ -177,21 +182,37 @@ const actions = {
 
 window.webApi = async (path, body) => {
   try {
+    if (path !== "/api/people") await ensureDaily().catch(() => {});
     return await actions[path](body);
   } catch (error) {
     throw new Error(explain(error));
   }
 };
 
+const loginStatus = message => { $("loginStatus").textContent = message; };
+const status = message => { $("startStatus").textContent = message; };
+const guard = (show, action) => async (...args) => {
+  try {
+    await action(...args);
+  } catch (error) {
+    show(explain(error));
+  }
+};
+
 // ---------- 변경 기록 ----------
-const TYPES = { add: "새로 추가", edit: "수정", delete: "삭제", restore: "되살림", import: "Excel에서 가져옴" };
+const TYPES = { add: "새로 추가", edit: "수정", delete: "삭제", restore: "되살림", import: "Excel에서 가져옴", rollback: "버전으로 되돌림" };
+const make = (tag, props, ...children) => {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+};
+const describe = e => [
+  make("strong", { textContent: `${e.name || "(이름 없음)"} · ${TYPES[e.type] || e.type}` }),
+  ...e.changes.map(c => make("div", { textContent: `${c.label}: ${c.from || "없음"} → ${c.to || "없음"}` })),
+];
+const timeText = at => at.toDate().toLocaleString("ko-KR", { dateStyle: "medium", timeStyle: "short" });
 
 window.openHistory = async person => {
-  const make = (tag, props, ...children) => {
-    const node = Object.assign(document.createElement(tag), props);
-    node.append(...children);
-    return node;
-  };
   $("historyTitle").textContent = person ? `${person.name} 변경 기록` : "변경 기록";
   $("historyList").replaceChildren("불러오는 중…");
   if (!$("historyDialog").open) $("historyDialog").showModal();
@@ -201,11 +222,9 @@ window.openHistory = async person => {
       : query(history, orderBy("at", "desc"), limit(200)));
     const entries = found.docs.map(d => d.data()).sort((a, b) => b.at.toMillis() - a.at.toMillis());
     $("historyList").replaceChildren(...entries.map(e => {
-      const when = e.at.toDate().toLocaleString("ko-KR", { dateStyle: "medium", timeStyle: "short" });
       const item = make("div", { className: "entry" },
-        make("strong", { textContent: `${e.name || "(이름 없음)"} · ${TYPES[e.type] || e.type}` }),
-        ...e.changes.map(c => make("div", { textContent: `${c.label}: ${c.from || "없음"} → ${c.to || "없음"}` })),
-        make("div", { className: "sub", textContent: `${when} · ${e.by}` }));
+        ...describe(e),
+        make("div", { className: "sub", textContent: `${timeText(e.at)} · ${e.by}` }));
       if (e.type === "delete" && !records.some(r => r.id === e.person)) {
         const button = make("button", { textContent: "되살리기", type: "button", className: "edit" });
         button.onclick = async () => {
@@ -229,6 +248,140 @@ window.openHistory = async person => {
 };
 $("openHistory").onclick = () => window.openHistory();
 $("closeHistory").onclick = () => $("historyDialog").close();
+
+// ---------- 날짜별 버전 ----------
+const dayOf = date => date.toLocaleDateString("sv"); // 2026-12-22
+const latest = async source => (await getDocsFromServer(query(source, orderBy("at", "desc"), limit(1)))).docs[0]?.data();
+
+async function saveVersion(id, { date = dayOf(new Date()), note = "", auto = false }) {
+  const list = toRecords(await getDocsFromServer(people));
+  const data = JSON.stringify(list);
+  if (new Blob([data]).size > 900000) throw new Error("명단이 너무 커서 버전으로 저장하지 못했습니다. 'Excel로 백업'을 사용해 주세요.");
+  const ref = id ? doc(versions, id) : doc(versions);
+  const batch = writeBatch(db);
+  batch.set(ref, { at: serverTimestamp(), by: email, date, note, auto, count: list.length });
+  batch.set(doc(versionData, ref.id), { data });
+  await batch.commit();
+}
+
+// 확정하지 않고 지나간 날의 마지막 상태를, 다음 변경이 생기기 전에 저장한다.
+let checkedDay = "", daily = null;
+function ensureDaily() {
+  const today = dayOf(new Date());
+  if (checkedDay === today) return Promise.resolve();
+  return daily ??= (async () => {
+    const [version, change] = await Promise.all([latest(versions), latest(history)]);
+    const changed = !version || (change && change.at.toMillis() > version.at.toMillis());
+    const day = change ? dayOf(change.at.toDate()) : today;
+    if (changed && records.length && (!change || day < today))
+      await saveVersion(`auto-${day}`, { date: day, note: "하루 마지막 상태", auto: true });
+    checkedDay = today;
+  })().finally(() => { daily = null; });
+}
+
+const flat = r => Object.fromEntries(Object.entries({ 이름: r.name, 주소: r.address, ...r.status, ...r.other }).filter(([, v]) => v));
+
+function compare(before, after) {
+  const old = new Map(before.map(r => [r.id, r])), now = new Map(after.map(r => [r.id, r]));
+  return [
+    ...after.filter(r => !old.has(r.id)).map(r => ({ type: "add", name: r.name, changes: [] })),
+    ...before.filter(r => !now.has(r.id)).map(r => ({ type: "delete", name: r.name, changes: [] })),
+    ...after.filter(r => old.has(r.id)).map(r => {
+      const a = flat(old.get(r.id)), b = flat(r);
+      return { type: "edit", name: r.name, changes: [...new Set([...Object.keys(a), ...Object.keys(b)])]
+        .filter(k => a[k] !== b[k]).map(label => ({ label, from: a[label], to: b[label] })) };
+    }).filter(e => e.changes.length),
+  ];
+}
+
+async function contentOf(id) {
+  const found = await getDocFromServer(doc(versionData, id));
+  if (!found.exists()) throw new Error("이 버전의 내용을 찾지 못했습니다.");
+  return JSON.parse(found.data().data);
+}
+
+const versionStatus = message => { $("versionStatus").textContent = message; };
+const versionTitle = v => `${v.date} · ${v.count}명`;
+
+async function showVersions() {
+  $("versionDetail").hidden = true;
+  $("versionHome").hidden = false;
+  $("versionList").replaceChildren("불러오는 중…");
+  const list = (await getDocsFromServer(query(versions, orderBy("at", "desc"), limit(200)))).docs.map(d => ({ id: d.id, ...d.data() }));
+  $("versionList").replaceChildren(...list.map((v, i) => {
+    const open = make("button", { textContent: "보기", type: "button", className: "edit" });
+    open.onclick = guard(versionStatus, () => showVersion(v, list[i + 1]));
+    return make("div", { className: "entry" },
+      make("strong", { textContent: versionTitle(v) + (i ? "" : " · 최신 버전") }),
+      make("div", { textContent: v.note || "확정" }),
+      make("div", { className: "sub", textContent: `${timeText(v.at)} · ${v.auto ? "자동 저장" : v.by}` }), open);
+  }));
+  if (!list.length) $("versionList").replaceChildren("아직 저장된 버전이 없습니다.");
+}
+
+async function showVersion(version, previous) {
+  versionStatus("불러오는 중…");
+  const [list, before] = await Promise.all([contentOf(version.id), previous ? contentOf(previous.id) : []]);
+  versionStatus("");
+  $("versionHome").hidden = true;
+  $("versionDetail").hidden = false;
+  $("versionName").textContent = `${versionTitle(version)} · ${version.note || "확정"}`;
+  const changes = previous ? compare(before, list) : [];
+  $("versionChanges").replaceChildren(
+    make("summary", { textContent: previous ? `이전 버전(${previous.date})에서 바뀐 내용 ${changes.length}건` : "첫 버전입니다." }),
+    ...changes.map(e => make("div", { className: "entry" }, ...describe(e))));
+  $("versionTable").replaceChildren(...tableOf(list, list).map((row, i) =>
+    make("tr", {}, ...row.map(cell => make(i ? "td" : "th", { textContent: cell })))));
+  $("versionExcel").onclick = guard(versionStatus, () => saveExcel(tableOf(list, list), `홀리데이카드-${version.date}.xlsx`));
+  $("versionRestore").onclick = guard(versionStatus, () => rollback(version, list));
+}
+
+async function rollback(version, target) {
+  const current = toRecords(await getDocsFromServer(people));
+  const changes = compare(current, target);
+  if (!changes.length) return versionStatus("지금 명단과 같은 내용입니다.");
+  if (!confirm(`명단 전체를 ${version.date} 버전으로 되돌릴까요? ${changes.length}명의 내용이 바뀝니다. 지금 상태는 새 버전으로 먼저 저장됩니다.`)) return;
+  versionStatus("되돌리는 중…");
+  await saveVersion("", { note: `${version.date} 버전으로 되돌리기 전`, auto: true });
+  const wanted = new Map(target.map(r => [r.id, r])), existing = new Map(current.map(r => [r.id, r]));
+  const jobs = [
+    ...current.filter(r => !wanted.has(r.id)).map(r => batch => batch.delete(doc(people, r.id))),
+    ...target.filter(r => !existing.has(r.id) || compare([existing.get(r.id)], [r]).length)
+      .map(({ id, ...record }) => batch => batch.set(doc(people, id), record)),
+  ];
+  for (let i = 0; i < jobs.length; i += 400) {
+    const batch = writeBatch(db);
+    jobs.slice(i, i + 400).forEach(job => job(batch));
+    batch.set(doc(history), entry("rollback", "", `${version.date} 버전`));
+    await batch.commit();
+  }
+  await saveVersion("", { note: `${version.date} 버전으로 되돌림` });
+  await showVersions();
+  versionStatus("되돌렸습니다.");
+}
+
+$("openVersions").onclick = async () => {
+  versionStatus("");
+  $("versionDialog").showModal();
+  await guard(versionStatus, showVersions)();
+};
+$("closeVersions").onclick = () => $("versionDialog").close();
+$("versionBack").onclick = guard(versionStatus, async () => { versionStatus(""); await showVersions(); });
+$("publishForm").onsubmit = async event => {
+  event.preventDefault();
+  $("publish").disabled = true;
+  await guard(versionStatus, async () => {
+    versionStatus("저장하는 중…");
+    const [version, change] = await Promise.all([latest(versions), latest(history)]);
+    if (version && !(change && change.at.toMillis() > version.at.toMillis()))
+      return versionStatus("마지막 버전 이후 바뀐 내용이 없습니다. 이미 최신입니다.");
+    await saveVersion("", { note: $("publishNote").value.trim() });
+    $("publishNote").value = "";
+    await showVersions();
+    versionStatus("확정했습니다.");
+  })();
+  $("publish").disabled = false;
+};
 
 // ---------- Excel (필요할 때만 불러온다) ----------
 let py, loading;
@@ -299,30 +452,23 @@ function download(name, data, type = "application/octet-stream") {
   setTimeout(() => URL.revokeObjectURL(link.href), 60000);
 }
 
-function tableOf(chosen) {
-  const { fields, years } = view();
+function tableOf(chosen, all = records) {
+  const { fields, years } = view(all);
   const labels = fields.filter(f => f.kind === "other").map(f => f.label);
   return [["이름", OWNER, "주소", ...labels, ...years],
     ...chosen.map(r => [r.name, r.status[OWNER] || "", r.address, ...labels.map(l => r.other[l] || ""), ...years.map(y => r.status[y] || "")])];
 }
 
-const loginStatus = message => { $("loginStatus").textContent = message; };
-const status = message => { $("startStatus").textContent = message; };
-const guard = (show, action) => async (...args) => {
-  try {
-    await action(...args);
-  } catch (error) {
-    show(explain(error));
-  }
-};
+async function saveExcel(table, name) {
+  await loadPython();
+  python("write", JSON.stringify(table), name);
+  download(name, py.FS.readFile("/work/" + name));
+}
 
 $("backup").onclick = guard(window.showError, async () => {
   $("backup").disabled = true;
   try {
-    await loadPython();
-    const name = `홀리데이카드-${new Date().toLocaleDateString("sv")}.xlsx`;
-    python("write", JSON.stringify(tableOf(records)), name);
-    download(name, py.FS.readFile("/work/" + name));
+    await saveExcel(tableOf(records), `홀리데이카드-${dayOf(new Date())}.xlsx`);
   } finally {
     $("backup").disabled = false;
   }
@@ -441,6 +587,8 @@ $("importPeople").onclick = guard(status, async () => {
   }
   status("");
   $("start").hidden = $("extract").hidden = true;
+  // 가져온 내용은 이미 저장됐다. 버전 저장만 실패하면 알리고 계속한다.
+  await saveVersion("", { note: `Excel에서 ${fresh.length}명 가져옴`, auto: true }).catch(error => window.showError("날짜별 버전을 저장하지 못했습니다: " + explain(error)));
   window.startFill(); // 파일에 없던 항목을 바로 물어본다.
 });
 

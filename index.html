@@ -62,6 +62,9 @@
   dialog summary { cursor:pointer; margin:12px 0; font-size:14px; }
   .actions { display:flex; justify-content:flex-end; gap:8px; margin-top:16px; }
   #formError, .formError { color:var(--bad); }
+  .wide { width:min(1000px, calc(100vw - 32px)); }
+  #publishForm { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px; }
+  #publishForm input { background:var(--bg); }
   .entry { border-top:1px solid var(--line); padding:10px 0; font-size:14px; overflow-wrap:anywhere; }
   .actions { flex-wrap:wrap; }
   .danger { color:var(--bad); margin-right:auto; }
@@ -93,7 +96,7 @@
     <div class="sub" id="loginStatus" role="status">연결하는 중…</div>
   </section>
   <section id="start" class="panel" hidden>
-    <p>Excel 주소록(.xlsx 또는 .csv)을 골라 온라인 명단으로 가져옵니다. 이미 있는 사람은 건너뜁니다.</p>
+    <p>Excel 주소록(.xlsx 또는 .csv)을 골라 온라인 DB에 저장합니다. 저장한 뒤에는 DB가 최종본이라 Excel 파일이 없어도 됩니다. 이미 있는 사람은 건너뜁니다.</p>
     <button id="chooseFile" class="primary" type="button">파일 고르기</button>
     <button id="resume" type="button" hidden></button>
     <button id="closeImport" type="button">닫기</button>
@@ -113,6 +116,7 @@
   <div class="sub" id="summary" aria-live="polite">불러오는 중…</div>
   <div id="webControls" hidden>
     <span class="sub" id="userName"></span>
+    <button id="openVersions" class="primary" type="button">확정 · 날짜별 버전</button>
     <button id="openImport" type="button">Excel 가져오기</button>
     <button id="openHistory" type="button">변경 기록</button>
     <button id="backup" type="button">Excel로 백업</button>
@@ -120,7 +124,7 @@
   </div>
   <div class="views" role="group" aria-label="보기 방식">
     <button id="showCards" class="yes" type="button">한 명씩 체크</button>
-    <button id="showList" class="yes" type="button">전체 리스트</button>
+    <button id="showList" class="yes" type="button">전체 DB 보기</button>
   </div>
   <div class="bar">
     <input id="search" type="search" placeholder="이름, 주소 검색" aria-label="검색">
@@ -151,6 +155,29 @@
   <h2 id="historyTitle"></h2>
   <div id="historyList" aria-live="polite"></div>
   <div class="actions"><button type="button" id="closeHistory">닫기</button></div>
+</dialog>
+<dialog id="versionDialog" class="wide" aria-labelledby="versionHeading">
+  <h2 id="versionHeading">날짜별 버전</h2>
+  <div id="versionHome">
+    <p class="sub">지금의 전체 DB를 오늘 날짜의 버전으로 저장합니다. 확정하지 않은 날도 마지막 상태가 자동으로 저장됩니다.</p>
+    <form id="publishForm">
+      <input id="publishNote" type="text" maxlength="100" placeholder="메모 (선택) 예: 2026년 발송 완료" aria-label="버전 메모">
+      <button id="publish" class="primary" type="submit">지금 상태 확정</button>
+    </form>
+    <div id="versionList"></div>
+  </div>
+  <div id="versionDetail" hidden>
+    <p><strong id="versionName"></strong></p>
+    <details id="versionChanges"></details>
+    <div class="scroll"><table><tbody id="versionTable"></tbody></table></div>
+    <div class="actions">
+      <button type="button" id="versionRestore" class="danger">이 버전으로 되돌리기</button>
+      <button type="button" id="versionExcel">Excel로 받기</button>
+      <button type="button" id="versionBack">목록으로</button>
+    </div>
+  </div>
+  <div class="sub" id="versionStatus" role="status"></div>
+  <div class="actions"><button type="button" id="closeVersions">닫기</button></div>
 </dialog>
 <dialog id="fillDialog" aria-labelledby="fillTitle">
   <form id="fillForm">
