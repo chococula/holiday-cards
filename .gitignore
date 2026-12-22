@@ -1,0 +1,10 @@
+# 허용한 파일만 올린다. 주소록(.xlsx/.csv)과 backups 폴더는 절대 올라가지 않는다.
+/*
+!/.gitignore
+!/.nojekyll
+!/README.md
+!/index.html
+!/web.js
+!/holiday_cards.py
+!/카드명단 열기.command
+!/vendor/
