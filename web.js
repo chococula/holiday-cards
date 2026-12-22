@@ -1,9 +1,11 @@
 // 웹 버전: 명단은 Firestore에 있고, Excel 읽기와 쓰기는 브라우저 안의 Python(holiday_cards.py)이 한다.
-import { collection, deleteDoc, doc, FieldPath, onSnapshot, runTransaction, setDoc, writeBatch } from "./vendor/firebase-firestore.js";
+import { collection, doc, FieldPath, getDocsFromServer, limit, onSnapshot, orderBy, query, runTransaction, serverTimestamp, where, writeBatch } from "./vendor/firebase-firestore.js";
 import { db, login, logout, onUser } from "./cloud.js";
 
 const $ = id => document.getElementById(id);
 const people = collection(db, "people");
+const history = collection(db, "history"); // 누가 언제 무엇을 바꿨는지. 명단과 항상 함께 저장된다.
+let email = "";
 const OWNER = "누구 컨택";
 const now = new Date();
 // 1~2월은 아직 지난 연말 시즌으로 본다.
@@ -48,11 +50,14 @@ function view() {
 
 function connect(user) {
   first = true;
-  $("userName").textContent = `${user.email} · 누르면 온라인에 바로 저장됩니다.`;
+  email = user.email;
   loginStatus("명단을 불러오는 중…");
   stop = onSnapshot(people, { includeMetadataChanges: true }, snapshot => {
     // 아직 서버와 연결되지 않은 빈 결과를 '명단 없음'으로 착각하지 않는다.
     if (first && snapshot.metadata.fromCache) return;
+    $("userName").textContent = snapshot.metadata.fromCache
+      ? "연결이 끊겼습니다. 다시 연결되면 자동으로 최신 내용으로 바뀝니다."
+      : `${email} · 온라인에 바로 저장되고 항상 최신 내용이 보입니다.`;
     records = snapshot.docs.map(d => ({ ...upgrade(d.data()), id: d.id }))
       .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
     window.receive(view());
@@ -91,7 +96,11 @@ function checkAnswers(answers) {
 }
 
 const trimmed = values => Object.fromEntries(Object.entries(values).map(([k, v]) => [k, v.trim()]));
-const pathOf = col => col.startsWith("other:") ? new FieldPath("other", col.slice(6)) : new FieldPath(col);
+// 바꿀 항목 하나: [묶음, 이름, 값]. 묶음은 "status", "other" 또는 이름과 주소일 때 "".
+const itemOf = (col, value) => col.startsWith("other:") ? ["other", col.slice(6), value] : ["", col, value];
+const LABELS = { name: "이름", address: "주소" };
+
+const entry = (type, person, name, extra = {}) => ({ at: serverTimestamp(), by: email, type, person, name, changes: [], ...extra });
 
 // 가족이 동시에 고쳐도 서로의 답을 지우지 않도록 바뀐 항목만 쓴다.
 async function change(id, plan) {
@@ -100,10 +109,14 @@ async function change(id, plan) {
     const current = await tx.get(ref);
     if (!current.exists()) throw new Error("다른 기기에서 삭제된 사람입니다.");
     const record = upgrade(current.data());
-    const updates = plan(record);
-    if (!updates.length) return;
+    const read = ([group, key]) => (group ? record[group][key] : record[key]) || "";
+    const items = plan(record, read).filter(item => read(item) !== item[2]);
+    if (!items.length) return;
     if (!(current.data().v >= VERSION)) tx.update(ref, { v: VERSION, status: record.status });
-    tx.update(ref, ...updates.flat());
+    tx.update(ref, ...items.flatMap(([group, key, value]) => [group ? new FieldPath(group, key) : new FieldPath(key), value]));
+    tx.set(doc(history), entry("edit", id, record.name, {
+      changes: items.map(item => ({ label: item[0] ? item[1] : LABELS[item[1]], from: read(item), to: item[2] })),
+    }));
   });
 }
 
@@ -111,17 +124,17 @@ const actions = {
   "/api/people": async () => view(),
   "/api/update": async ({ id, field, value }) => {
     checkAnswers({ [field]: value });
-    await change(id, () => [[new FieldPath("status", COLUMNS[field]), value]]);
+    await change(id, () => [["status", COLUMNS[field], value]]);
   },
   "/api/fill": async ({ id, values, answers }) => {
     checkAnswers(answers);
-    await change(id, current => {
-      const updates = [
-        ...Object.entries(trimmed(values)).filter(([, v]) => v).map(([col, v]) => [col, pathOf(col), v, current[col]]),
-        ...Object.entries(answers).filter(([, v]) => v).map(([f, v]) => [f, new FieldPath("status", COLUMNS[f]), v, current.status[COLUMNS[f]]]),
+    await change(id, (record, read) => {
+      const items = [
+        ...Object.entries(trimmed(values)).filter(([, v]) => v).map(([col, v]) => itemOf(col, v)),
+        ...Object.entries(answers).filter(([, v]) => v).map(([f, v]) => ["status", COLUMNS[f], v]),
       ];
-      if (updates.some(([, , , existing]) => existing)) throw new Error("다른 기기에서 이미 입력한 항목이 있습니다. '나중에'를 누른 뒤 다시 열어 주세요.");
-      return updates.map(([, path, value]) => [path, value]);
+      if (items.some(read)) throw new Error("다른 기기에서 이미 입력한 항목이 있습니다. '나중에'를 누른 뒤 다시 열어 주세요.");
+      return items;
     });
   },
   "/api/add": async ({ values, answers }) => {
@@ -130,19 +143,35 @@ const actions = {
     if (!name || !address) throw new Error("이름과 주소를 입력해 주세요.");
     if (!answers.owner || !answers.received || !answers.sent) throw new Error("누구 컨택인지, 작년에 받았는지와 보냈는지를 선택해 주세요.");
     if (!navigator.onLine) throw new Error(explain({ code: "unavailable" }));
-    await setDoc(doc(people), {
+    const ref = doc(people), batch = writeBatch(db);
+    batch.set(ref, {
       name, address, order: Date.now(), v: VERSION,
       status: Object.fromEntries(Object.entries(answers).filter(([, v]) => v).map(([f, v]) => [COLUMNS[f], v])),
       other: Object.fromEntries(Object.entries(rest).filter(([, v]) => v).map(([k, v]) => [k.slice(6), v])),
     });
+    batch.set(doc(history), entry("add", ref.id, name));
+    await batch.commit();
   },
   "/api/edit": async ({ id, values, before }) => {
     const changed = Object.entries(trimmed(values)).filter(([col, v]) => v !== (before[col] || ""));
-    await change(id, () => changed.map(([col, v]) => [pathOf(col), v]));
+    await change(id, () => changed.map(([col, v]) => itemOf(col, v)));
   },
   "/api/delete": async ({ id }) => {
-    if (!navigator.onLine) throw new Error(explain({ code: "unavailable" }));
-    await deleteDoc(doc(people, id));
+    const ref = doc(people, id);
+    await runTransaction(db, async tx => {
+      const current = await tx.get(ref);
+      if (!current.exists()) return;
+      tx.delete(ref);
+      tx.set(doc(history), entry("delete", id, current.data().name || "", { record: current.data() }));
+    });
+  },
+  "/api/restore": async ({ id, name, record }) => {
+    const ref = doc(people, id);
+    await runTransaction(db, async tx => {
+      if ((await tx.get(ref)).exists()) throw new Error("이미 명단에 있는 사람입니다.");
+      tx.set(ref, record);
+      tx.set(doc(history), entry("restore", id, name));
+    });
   },
 };
 
@@ -153,6 +182,53 @@ window.webApi = async (path, body) => {
     throw new Error(explain(error));
   }
 };
+
+// ---------- 변경 기록 ----------
+const TYPES = { add: "새로 추가", edit: "수정", delete: "삭제", restore: "되살림", import: "Excel에서 가져옴" };
+
+window.openHistory = async person => {
+  const make = (tag, props, ...children) => {
+    const node = Object.assign(document.createElement(tag), props);
+    node.append(...children);
+    return node;
+  };
+  $("historyTitle").textContent = person ? `${person.name} 변경 기록` : "변경 기록";
+  $("historyList").replaceChildren("불러오는 중…");
+  if (!$("historyDialog").open) $("historyDialog").showModal();
+  try {
+    const found = await getDocsFromServer(person
+      ? query(history, where("person", "==", person.id))
+      : query(history, orderBy("at", "desc"), limit(200)));
+    const entries = found.docs.map(d => d.data()).sort((a, b) => b.at.toMillis() - a.at.toMillis());
+    $("historyList").replaceChildren(...entries.map(e => {
+      const when = e.at.toDate().toLocaleString("ko-KR", { dateStyle: "medium", timeStyle: "short" });
+      const item = make("div", { className: "entry" },
+        make("strong", { textContent: `${e.name || "(이름 없음)"} · ${TYPES[e.type] || e.type}` }),
+        ...e.changes.map(c => make("div", { textContent: `${c.label}: ${c.from || "없음"} → ${c.to || "없음"}` })),
+        make("div", { className: "sub", textContent: `${when} · ${e.by}` }));
+      if (e.type === "delete" && !records.some(r => r.id === e.person)) {
+        const button = make("button", { textContent: "되살리기", type: "button", className: "edit" });
+        button.onclick = async () => {
+          button.disabled = true;
+          try {
+            await window.webApi("/api/restore", { id: e.person, name: e.name, record: e.record });
+            await window.openHistory(person);
+          } catch (error) {
+            button.disabled = false;
+            button.after(` ${error.message}`);
+          }
+        };
+        item.append(button);
+      }
+      return item;
+    }));
+    if (!entries.length) $("historyList").replaceChildren("아직 변경 기록이 없습니다.");
+  } catch (error) {
+    $("historyList").replaceChildren("변경 기록을 불러오지 못했습니다. " + explain(error));
+  }
+};
+$("openHistory").onclick = () => window.openHistory();
+$("closeHistory").onclick = () => $("historyDialog").close();
 
 // ---------- Excel (필요할 때만 불러온다) ----------
 let py, loading;
@@ -357,6 +433,7 @@ $("importPeople").onclick = guard(status, async () => {
     for (let i = 0; i < fresh.length; i += 400) {
       const batch = writeBatch(db);
       fresh.slice(i, i + 400).forEach((p, j) => batch.set(doc(people), { ...p, order: start + i + j }));
+      batch.set(doc(history), entry("import", "", `${Math.min(400, fresh.length - i)}명`));
       await batch.commit();
     }
   } finally {

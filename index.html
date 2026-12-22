@@ -54,6 +54,8 @@
   dialog summary { cursor:pointer; margin:12px 0; font-size:14px; }
   .actions { display:flex; justify-content:flex-end; gap:8px; margin-top:16px; }
   #formError, .formError { color:var(--bad); }
+  .entry { border-top:1px solid var(--line); padding:10px 0; font-size:14px; overflow-wrap:anywhere; }
+  .actions { flex-wrap:wrap; }
   .danger { color:var(--bad); margin-right:auto; }
   .edit { min-height:32px; padding:2px 10px; font-size:14px; margin-top:8px; }
   [hidden] { display:none !important; }
@@ -104,6 +106,7 @@
   <div id="webControls" hidden>
     <span class="sub" id="userName"></span>
     <button id="openImport" type="button">Excel 가져오기</button>
+    <button id="openHistory" type="button">변경 기록</button>
     <button id="backup" type="button">Excel로 백업</button>
     <button id="logout" type="button">로그아웃</button>
   </div>
@@ -136,6 +139,11 @@
   <div id="list"></div>
   </div>
 </main>
+<dialog id="historyDialog" aria-labelledby="historyTitle">
+  <h2 id="historyTitle"></h2>
+  <div id="historyList" aria-live="polite"></div>
+  <div class="actions"><button type="button" id="closeHistory">닫기</button></div>
+</dialog>
 <dialog id="fillDialog" aria-labelledby="fillTitle">
   <form id="fillForm">
     <h2 id="fillTitle"></h2>
@@ -156,6 +164,7 @@
     <div id="formError" role="alert"></div>
     <div class="actions">
       <button type="button" id="remove" class="danger" hidden>삭제</button>
+      <button type="button" id="personHistory" hidden>변경 기록</button>
       <button type="button" id="cancel">취소</button>
       <button type="submit" id="submit" class="primary">저장</button>
     </div>
@@ -313,7 +322,7 @@ let editing = null; // 수정 중인 사람. 새로 추가할 때는 null
 function openForm(person = null) {
   editing = person;
   $("formTitle").textContent = person ? "이름과 주소 수정" : "새 사람 추가";
-  $("remove").hidden = !person;
+  $("remove").hidden = $("personHistory").hidden = !person;
   const of = kind => state.fields.filter(f => f.kind === kind).map(fieldInput);
   const others = of("other");
   $("fields").replaceChildren(...of("name"), ...of("address"),
@@ -325,7 +334,7 @@ function openForm(person = null) {
 }
 
 async function removePerson() {
-  if (!confirm(`${editing.name}님을 명단에서 삭제할까요? 연도별 기록도 함께 지워지며 되돌릴 수 없습니다.`)) return;
+  if (!confirm(`${editing.name}님을 명단에서 삭제할까요? 나중에 '변경 기록'에서 되살릴 수 있습니다.`)) return;
   try {
     await api("/api/delete", { id: editing.id });
     $("dialog").close();
@@ -443,6 +452,7 @@ $("showCards").onclick = () => switchView(false);
 $("showList").onclick = () => switchView(true);
 $("add").onclick = () => openForm();
 $("remove").onclick = removePerson;
+$("personHistory").onclick = () => openHistory(editing);
 $("fill").onclick = startFill;
 $("fillForm").onsubmit = submitFill;
 $("fillSkip").onclick = () => { skipped.add(filling.id); nextFill(); };
