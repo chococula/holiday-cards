@@ -31,6 +31,14 @@
   button.yes[aria-pressed=true] { background:var(--yes); }
   button.no[aria-pressed=true] { background:var(--no); }
   .bar { z-index:2; }
+  /* 전체 리스트: 페이지 전체 너비를 쓰고 제목 줄을 위에 고정한다. */
+  body.full main { max-width:none; padding:16px 16px 48px; }
+  body.full .bar { position:static; }
+  body.full #list th { position:sticky; top:0; background:var(--card); z-index:1; box-shadow:0 1px var(--line); }
+  #list th:first-child { min-width:0; width:1%; }
+  #list td:nth-child(4) { min-width:220px; }
+  #list td:nth-child(n+5) { white-space:nowrap; }
+  @media (min-width:1000px) { body.full #list .scroll { overflow:visible; } }
   .views { display:flex; gap:8px; margin-top:14px; }
   .views button { flex:1 1 0; max-width:220px; }
   .link { background:none; border:0; padding:0; min-height:0; min-width:0; font-weight:600; text-decoration:underline; text-underline-offset:3px; text-align:left; }
@@ -374,9 +382,10 @@ function summary() {
   $("fill").textContent = `빠진 항목 채우기 (${missing}명)`;
 }
 
-let listView = location.hash === "#list";
+let listView = location.hash !== "#cards";
 
 function render() {
+  document.body.classList.toggle("full", listView);
   $("showCards").setAttribute("aria-pressed", !listView);
   $("showList").setAttribute("aria-pressed", listView);
   const query = $("search").value.trim().toLowerCase();
@@ -440,7 +449,7 @@ $("search").oninput = render;
 $("filter").onchange = $("owner").onchange = render;
 function switchView(list) {
   listView = list;
-  history.replaceState(null, "", list ? "#list" : "#");
+  history.replaceState(null, "", list ? "#list" : "#cards");
   if (list) {
     // '전체' 리스트이므로 걸려 있던 검색과 필터를 푼다.
     $("search").value = "";
