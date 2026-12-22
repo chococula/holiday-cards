@@ -15,6 +15,7 @@ const OWNER = "누구 컨택";
 const now = new Date();
 // 1~2월은 아직 지난 연말 시즌으로 본다.
 const YEAR = now.getFullYear() - (now.getMonth() < 2 ? 1 : 0);
+const ADDRESS_AT = "주소 업데이트";
 const FOLLOW_UP = "Follow up", FOLLOW_NOTE = "Follow up 내용";
 const columnsFor = y => ({ owner: OWNER, received: `${y - 1} 받음`, sent: `${y - 1} 보냄`,
   receivedNow: `${y} 받음`, send: `${y} 보낼 예정`, done: `${y} 보냄`, followup: FOLLOW_UP });
@@ -63,7 +64,7 @@ function view() {
   const everyone = Object.values(data).flat();
   const labels = labelsOf(everyone);
   const show = y => data[y].map(r => ({
-    id: r.id, year: y,
+    id: r.id, year: y, addressAt: r.addressAt || "",
     name: r.name || "(이름 없음)",
     details: [["주소", r.address], ...labels.map(l => [l, r.other[l]])].filter(d => d[1]),
     missing: ["name", "address"].filter(k => !r[k]),
@@ -202,6 +203,8 @@ async function change(y, id, plan) {
     if (!items.length) return;
     if (!(current.data().v >= VERSION)) tx.update(ref, { v: VERSION, status: record.status });
     tx.update(ref, ...items.flatMap(([group, key, value]) => [group ? new FieldPath(group, key) : new FieldPath(key), value]));
+    // 주소가 실제로 바뀐 날만 기록한다.
+    if (items.some(([group, key]) => !group && key === "address")) tx.update(ref, { addressAt: dayOf(new Date()) });
     tx.set(doc(history), entry("edit", id, record.name, {
       year: y,
       changes: items.map(item => ({ label: item[0] ? labelOf(item[1]) : LABELS[item[1]], from: read(item), to: item[2] })),
@@ -254,7 +257,7 @@ const actions = {
     if (!navigator.onLine) throw new Error(explain({ code: "unavailable" }));
     const ref = doc(peopleOf(y)), batch = writeBatch(db);
     batch.set(ref, {
-      name, address, order: Date.now(), v: VERSION,
+      name, address, addressAt: dayOf(new Date()), order: Date.now(), v: VERSION,
       status: Object.fromEntries(Object.entries(answers).filter(([, v]) => v).map(([f, v]) => [columnsFor(y)[f], v])),
       other: Object.fromEntries(Object.entries(rest).filter(([, v]) => v).map(([k, v]) => [k.slice(6), v])),
     });
@@ -578,8 +581,8 @@ function download(name, data, type = "application/octet-stream") {
 
 function tableOf(chosen, y) {
   const labels = labelsOf(chosen), years = yearKeysOf(chosen, y);
-  return [["연도", "이름", "Owner", "주소", FOLLOW_UP, ...labels, ...years],
-    ...chosen.map(r => [String(y), r.name, r.status[OWNER] || "", r.address, r.status[FOLLOW_UP] || "", ...labels.map(l => r.other[l] || ""), ...years.map(y => r.status[y] || "")])];
+  return [["연도", "이름", "Owner", "주소", ADDRESS_AT, FOLLOW_UP, ...labels, ...years],
+    ...chosen.map(r => [String(y), r.name, r.status[OWNER] || "", r.address, r.addressAt || "", r.status[FOLLOW_UP] || "", ...labels.map(l => r.other[l] || ""), ...years.map(y => r.status[y] || "")])];
 }
 
 async function saveExcel(table, name) {
@@ -700,7 +703,10 @@ async function savePeople() {
   status(`${fresh.length}명을 저장하는 중…`);
   try {
     const start = Date.now();
-    const created = split(fresh.map((p, i) => ({ ...p, id: doc(oldPeople).id, order: start + i })));
+    const created = split(fresh.map(p => {
+      const { [ADDRESS_AT]: addressAt = "", ...other } = p.other; // 이 사이트에서 받은 Excel이면 날짜도 이어받는다.
+      return { ...p, other, addressAt };
+    }).map((p, i) => ({ ...p, id: doc(oldPeople).id, order: start + i })));
     const jobs = Object.entries(created).flatMap(([y, list]) => [
       batch => batch.set(doc(yearDocs, y), { createdAt: serverTimestamp(), by: email }, { merge: true }),
       ...list.map(r => batch => batch.set(doc(peopleOf(y), r.id), withoutId(r))),

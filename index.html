@@ -308,7 +308,7 @@ function question(person, field, label) {
 function card(person) {
   const info = el("div", { className: "info" }, el("strong", { textContent: person.name }));
   for (const [key, value] of person.details)
-    info.append(el("div", { className: "sub", textContent: `${key}: ${value}` }));
+    info.append(el("div", { className: "sub", textContent: `${key}: ${value}${key === "주소" && person.addressAt ? ` (업데이트 ${person.addressAt})` : ""}` }));
   if (isWeb) {
     const edit = el("button", { textContent: "수정", className: "edit", type: "button" });
     edit.setAttribute("aria-label", `${person.name} 수정`);
@@ -343,7 +343,7 @@ function table(people) {
   };
   const FIELDS = { "받음": "receivedNow", "보낼 예정": "send", "보냄": "done" };
   const columns = isWeb ? YEARLY : state.years;
-  const head = ["번호", "이름", ...(isWeb ? ["연도"] : []), "Owner", "주소", ...columns, ...(isWeb ? ["Follow up"] : []), ...labels];
+  const head = ["번호", "이름", ...(isWeb ? ["연도"] : []), "Owner", "주소", ...(isWeb ? ["주소 업데이트"] : []), ...columns, ...(isWeb ? ["Follow up"] : []), ...labels];
   const numbers = {};
   const rows = people.map(p => el("tr", {},
     el("td", { textContent: numbers[p.year] = (numbers[p.year] || 0) + 1, className: "number" }),
@@ -351,6 +351,7 @@ function table(people) {
     ...(isWeb ? [el("td", { textContent: p.year })] : []),
     isWeb ? pick(p, "owner", "Owner") : el("td", { textContent: answer(p, "owner") || "미정", className: answer(p, "owner") ? "" : "none" }),
     el("td", { textContent: detail(p, "주소"), className: "address" }),
+    ...(isWeb ? [el("td", { textContent: p.addressAt || "-" })] : []),
     ...columns.map(key => isWeb ? pick(p, FIELDS[key], key) : mark(p.status[key])),
     ...(isWeb ? [pick(p, "followup", "Follow up")] : []),
     ...labels.map(label => el("td", { textContent: detail(p, label), className: label === "Follow up 내용" ? "address" : "" }))));
