@@ -20,6 +20,7 @@
   input { flex:1 1 180px; min-width:0; }
   .export { text-decoration:none; }
   #notice { background:var(--yes); color:#fff; padding:10px 14px; border-radius:8px; margin-bottom:12px; }
+  .undo { margin-left:12px; min-height:32px; padding:2px 10px; background:transparent; color:#fff; border-color:#fff; }
   #error { background:var(--no); color:#fff; padding:10px 14px; border-radius:8px; margin-bottom:12px; }
   .person { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px; margin-bottom:10px; display:flex; flex-wrap:wrap; gap:12px 24px; justify-content:space-between; }
   .info { flex:1 1 260px; min-width:0; }
@@ -131,13 +132,20 @@
     <select id="year" aria-label="연도"></select>
     <select id="filter" aria-label="보기">
       <option value="all">전체</option>
-      <option value="todo">보낼지 미정</option>
-      <option value="missing">미정 항목 있는 사람</option>
       <option value="yes">보낼 사람</option>
       <option value="no">안 보낼 사람</option>
       <option value="waiting">아직 안 보낸 사람</option>
       <option value="done">발송 완료</option>
       <option value="followup">Follow up 있는 사람</option>
+      <optgroup label="미정만 보기">
+        <option value="missing">미정 항목 있는 사람</option>
+        <option value="blank:send">올해 보낼지 미정</option>
+        <option value="blank:received">작년에 받았는지 미정</option>
+        <option value="blank:sent">작년에 보냈는지 미정</option>
+        <option value="blank:receivedNow">올해 받았는지 미정</option>
+        <option value="blank:done">올해 보냈는지 미정</option>
+        <option value="blank:followup">Follow up 미정</option>
+      </optgroup>
     </select>
     <select id="owner" aria-label="Owner">
       <option value="all">모든 Owner</option>
@@ -255,8 +263,13 @@ function showError(message) {
   $("error").hidden = !message;
 }
 
-function showNotice(message) {
+function showNotice(message, undo) {
   $("notice").textContent = message;
+  if (undo) {
+    const button = el("button", { textContent: "되돌리기", type: "button", className: "undo" });
+    button.onclick = () => { $("notice").hidden = true; undo(); };
+    $("notice").append(button);
+  }
   $("notice").hidden = false;
 }
 
@@ -486,14 +499,13 @@ function render() {
   const query = $("search").value.trim().toLowerCase();
   const matches = {
     all: () => true,
-    todo: p => !answer(p, "send"),
     missing: incomplete,
     yes: p => answer(p, "send") === "예",
     no: p => answer(p, "send") === "아니오",
     waiting: p => answer(p, "send") === "예" && answer(p, "done") !== "예",
     done: p => answer(p, "done") === "예",
     followup: p => answer(p, "followup") === "예",
-  }[$("filter").value];
+  }[$("filter").value] || (p => !answer(p, $("filter").value.slice("blank:".length)));
   const owner = $("owner").value;
   const focused = document.activeElement?.dataset?.cell;
   const shown = visible = (isWeb && listView && yearMode === "all" ? state.all : state.people).filter(p =>
@@ -509,9 +521,11 @@ function render() {
 }
 
 async function save(person, field, value) {
+  const before = answer(person, field);
   try {
     await api("/api/update", { year: person.year, id: person.id, field, value });
     showError();
+    if (isWeb && filtering()) showNotice(`${person.name}: '${value || "미정"}'(으)로 저장했습니다.`, () => save({ ...person, status: { ...person.status, [state.columnsBy[person.year][field]]: value } }, field, before));
     if (isWeb) return; // DB가 바뀌면 receive()가 화면을 고친다.
     person.status[state.columns[field]] = value;
     // 목록은 그대로 두고 이 카드만 바꿔, 필터 중에도 누른 사람이 바로 사라지지 않게 한다.
@@ -557,10 +571,13 @@ async function submitBulk(event) {
   }
 }
 
+// 필터를 걸어 두면, 답을 고른 사람은 조건에서 벗어나는 즉시 목록에서 빠진다.
+const filtering = () => $("filter").value !== "all" || $("owner").value !== "all";
+
 // DB 내용이 바뀔 때마다(다른 기기에서 바꾼 것도) 불린다.
 function receive(data) {
   const shown = new Map(state.people.filter(p => p.node?.isConnected).map(p => [p.id, p.node]));
-  const sameList = !listView && data.people.length > 0 && state.people.length === data.people.length &&
+  const sameList = !listView && !filtering() && data.people.length > 0 && state.people.length === data.people.length &&
     data.people.every((p, i) => p.id === state.people[i].id);
   state = data;
   if (!listView && typeof yearMode === "string") yearMode = state.year;
@@ -584,7 +601,7 @@ async function load() {
 }
 
 $("search").oninput = render;
-$("filter").onchange = $("owner").onchange = render;
+$("filter").onchange = $("owner").onchange = () => { $("notice").hidden = true; render(); };
 function setYear(mode) {
   yearMode = mode;
   // '모든 연도'는 표에서만 볼 수 있다.
