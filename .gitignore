@@ -5,6 +5,8 @@
 !/README.md
 !/index.html
 !/web.js
+!/cloud.js
+!/firestore.rules.example
 !/holiday_cards.py
 !/카드명단 열기.command
 !/vendor/

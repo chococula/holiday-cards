@@ -35,6 +35,7 @@ ADDRESS_LIKE = re.compile(
 NAME_LIKE = re.compile(r"[가-힣]{2,5}|[^\W\d_][^\d@:/]{0,40}\s[^\d@:/]{1,40}")
 STATUS = re.compile(r"\d{4} (받음|보냄)")
 OWNER = "누구 컨택"
+ROW_NUMBERS = {"번호", "순번", "no", "#"}
 VALUES = {"", "예", "아니오"}
 OWNERS = {"", "공통", "Wife", "Husband"}
 
@@ -138,22 +139,32 @@ def guess(rows):
 
 
 def extract(rows, header, names, addresses):
-    result, seen = [], set()
+    """이름과 주소를 뽑고, 연도별 기록과 나머지 열도 함께 가져온다."""
+    headers = rows[header] if header >= 0 else [""] * len(rows[0])
+    people = []
     for row in rows[header + 1:]:
         name = " ".join(row[c] for c in names if row[c])
         parts = [row[c] for c in addresses if row[c]]
         address = (" " if re.search("[가-힣]", "".join(parts)) else ", ").join(parts)
-        if (name or address) and (name, address) not in seen:
-            seen.add((name, address))
-            result.append([name, address])
-    return result
+        if not (name or address):
+            continue
+        status, other = {}, {}
+        for c, h in enumerate(headers):
+            if not h or not row[c] or c in names or c in addresses or norm(h) in ROW_NUMBERS:
+                continue
+            valid = is_answer(h) and row[c] in (OWNERS if h == OWNER else VALUES)
+            (status if valid else other)[h] = row[c]
+        person = {"name": name, "address": address, "status": status, "other": other}
+        if person not in people:
+            people.append(person)
+    return people
 
 
-def write_extracted(people, path):
+def write_table(rows, path):
     book = openpyxl.Workbook()
     sheet = book.active
     sheet.title = "주소록"
-    for r, row in enumerate([["이름", "주소"], *people], 1):
+    for r, row in enumerate(rows, 1):
         for c, value in enumerate(row, 1):
             cell = sheet.cell(r, c)
             cell.value = value or None
@@ -161,8 +172,10 @@ def write_extracted(people, path):
                 cell.data_type = "s"
             if r == 1:
                 cell.font = Font(bold=True)
-    sheet.column_dimensions["A"].width, sheet.column_dimensions["B"].width = 20, 60
-    sheet.freeze_panes = "A2"
+    for column in sheet.columns:
+        longest = max(len(str(cell.value or "")) for cell in column)
+        sheet.column_dimensions[column[0].column_letter].width = min(60, max(12, longest * 1.6))
+    sheet.freeze_panes = "B2"
     book.save(path)
 
 

@@ -2,8 +2,8 @@
 <html lang="ko" data-mode="web">
 <head>
 <meta charset="utf-8">
-<!-- 이 페이지는 자기 사이트 외에는 어디에도 접속할 수 없다. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; form-action 'none'; base-uri 'none'">
+<!-- 자기 사이트와 Firebase(로그인, DB) 외에는 접속할 수 없다. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://apis.google.com; style-src 'unsafe-inline'; connect-src 'self' https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com; frame-src https://holiday-cards-f80b2.firebaseapp.com; img-src 'self'; form-action 'none'; base-uri 'none'">
 <meta name="robots" content="noindex">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>홀리데이 카드 명단</title>
@@ -49,10 +49,12 @@
   dialog summary { cursor:pointer; margin:12px 0; font-size:14px; }
   .actions { display:flex; justify-content:flex-end; gap:8px; margin-top:16px; }
   #formError, .formError { color:var(--bad); }
+  .danger { color:var(--bad); margin-right:auto; }
+  .edit { min-height:32px; padding:2px 10px; font-size:14px; margin-top:8px; }
   [hidden] { display:none !important; }
-  #start { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:20px; margin-top:20px; }
-  #start p { margin:0 0 14px; }
-  #start button { margin:0 8px 8px 0; max-width:100%; overflow-wrap:anywhere; }
+  .panel { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:20px; margin-top:20px; }
+  .panel p { margin:0 0 14px; }
+  .panel button { margin:0 8px 8px 0; max-width:100%; overflow-wrap:anywhere; }
   #extract { border-top:1px solid var(--line); margin-top:12px; padding-top:16px; }
   #extract > label { display:block; margin-bottom:10px; }
   #extract select { max-width:100%; }
@@ -69,31 +71,36 @@
 <body>
 <main>
   <h1 id="title">홀리데이 카드 명단</h1>
-  <section id="start" hidden>
-    <p>주소록 파일(.xlsx 또는 .csv)을 열어 주세요. 파일은 이 기기에서만 처리되고 인터넷으로 전송되지 않습니다.</p>
-    <button id="resume" class="primary" type="button" hidden></button>
-    <button id="openBook" type="button" disabled>주소록 열기</button>
-    <button id="extractBook" type="button" disabled>엑셀에서 이름·주소 추출</button>
-    <input id="extractInput" type="file" accept=".xlsx,.csv" hidden>
+  <section id="login" class="panel" hidden>
+    <p>허용된 Google 계정으로 로그인하면 명단을 볼 수 있습니다.</p>
+    <button id="loginButton" class="primary" type="button" hidden>Google로 로그인</button>
+    <button id="logoutDenied" type="button" hidden>다른 계정으로 로그인</button>
+    <div class="sub" id="loginStatus" role="status">연결하는 중…</div>
+  </section>
+  <section id="start" class="panel" hidden>
+    <p>Excel 주소록(.xlsx 또는 .csv)을 골라 온라인 명단으로 가져옵니다. 이미 있는 사람은 건너뜁니다.</p>
+    <button id="chooseFile" class="primary" type="button">파일 고르기</button>
+    <button id="resume" type="button" hidden></button>
+    <button id="closeImport" type="button">닫기</button>
     <input id="fileInput" type="file" accept=".xlsx,.csv" hidden>
-    <div class="sub" id="startStatus" role="status">프로그램을 준비하는 중…</div>
+    <div class="sub" id="startStatus" role="status"></div>
     <div id="extract" hidden>
       <label>시트 <select id="sheet"></select></label>
       <label>제목 행 <select id="headerRow"></select></label>
       <div id="columns"></div>
       <div class="sub" id="extractNote" aria-live="polite"></div>
       <div class="scroll"><table><tbody id="preview"></tbody></table></div>
-      <p class="sub">원본 파일은 바뀌지 않습니다. 추출한 내용으로 새 주소록을 만듭니다.</p>
-      <button id="makeBook" class="primary" type="button">새 주소록 만들기</button>
+      <p class="sub">원본 파일은 바뀌지 않습니다. 위 내용을 온라인 명단에 저장합니다.</p>
+      <button id="importPeople" class="primary" type="button">명단에 저장</button>
     </div>
   </section>
   <div id="app" hidden>
   <div class="sub" id="summary" aria-live="polite">불러오는 중…</div>
   <div id="webControls" hidden>
-    <span class="sub" id="saveNote"></span>
-    <button id="downloadBook" class="primary" type="button">주소록 내려받기</button>
-    <button id="downloadOriginal" type="button">열 때의 원본 백업</button>
-    <button id="closeBook" type="button">닫기</button>
+    <span class="sub" id="userName"></span>
+    <button id="openImport" type="button">Excel 가져오기</button>
+    <button id="backup" type="button">Excel로 백업</button>
+    <button id="logout" type="button">로그아웃</button>
   </div>
   <div class="bar">
     <input id="search" type="search" placeholder="이름, 주소 검색" aria-label="검색">
@@ -141,6 +148,7 @@
     <div id="fields"></div>
     <div id="formError" role="alert"></div>
     <div class="actions">
+      <button type="button" id="remove" class="danger" hidden>삭제</button>
       <button type="button" id="cancel">취소</button>
       <button type="submit" id="submit" class="primary">저장</button>
     </div>
@@ -201,6 +209,12 @@ function card(person) {
   const info = el("div", { className: "info" }, el("strong", { textContent: person.name }));
   for (const [key, value] of person.details)
     info.append(el("div", { className: "sub", textContent: `${key}: ${value}` }));
+  if (isWeb) {
+    const edit = el("button", { textContent: "수정", className: "edit", type: "button" });
+    edit.setAttribute("aria-label", `${person.name} 수정`);
+    edit.onclick = () => openForm(person);
+    info.append(edit);
+  }
   const node = el("div", { className: "person" }, info, el("div", {},
     ...questions().map(([field, label]) => question(person, field, label))));
   person.node = node;
@@ -284,14 +298,30 @@ async function submitFill(event) {
   }
 }
 
-function openForm() {
+let editing = null; // 수정 중인 사람. 새로 추가할 때는 null
+
+function openForm(person = null) {
+  editing = person;
+  $("formTitle").textContent = person ? "이름과 주소 수정" : "새 사람 추가";
+  $("remove").hidden = !person;
   const of = kind => state.fields.filter(f => f.kind === kind).map(fieldInput);
   const others = of("other");
   $("fields").replaceChildren(...of("name"), ...of("address"),
-    ...questions().map(([field, label]) => fieldChoice(field, label, field !== "send")),
+    ...(person ? [] : questions().map(([field, label]) => fieldChoice(field, label, field !== "send"))),
     ...(others.length ? [el("details", {}, el("summary", { textContent: "기타 항목 (선택)" }), ...others)] : []));
+  if (person) for (const box of $("fields").querySelectorAll("input")) box.value = person.values[box.dataset.col] || "";
   $("formError").textContent = "";
   $("dialog").showModal();
+}
+
+async function removePerson() {
+  if (!confirm(`${editing.name}님을 명단에서 삭제할까요? 연도별 기록도 함께 지워지며 되돌릴 수 없습니다.`)) return;
+  try {
+    await api("/api/delete", { id: editing.id });
+    $("dialog").close();
+  } catch (error) {
+    $("formError").textContent = error.message;
+  }
 }
 
 async function submitForm(event) {
@@ -302,10 +332,11 @@ async function submitForm(event) {
     return $("formError").textContent = "이름과 주소를 입력해 주세요.";
   const squash = t => t.replace(/\s/g, "").toLowerCase();
   const name = squash(filled("name").map(b => b.value).join(""));
-  if (state.people.some(p => squash(p.name) === name) && !confirm("같은 이름이 이미 있습니다. 그래도 추가할까요?")) return;
+  if (!editing && state.people.some(p => squash(p.name) === name) && !confirm("같은 이름이 이미 있습니다. 그래도 추가할까요?")) return;
   $("submit").disabled = true;
   try {
-    await api("/api/add", formData($("fields")));
+    if (editing) await api("/api/edit", { id: editing.id, values: formData($("fields")).values, before: editing.values });
+    else await api("/api/add", formData($("fields")));
     $("dialog").close();
     showError();
     await load();
@@ -341,6 +372,7 @@ async function save(person, field, value) {
   try {
     await api("/api/update", { id: person.id, field, value });
     showError();
+    if (isWeb) return; // DB가 바뀌면 receive()가 화면을 고친다.
     person.status[state.columns[field]] = value;
     // 목록은 그대로 두고 이 카드만 바꿔, 필터 중에도 누른 사람이 바로 사라지지 않게 한다.
     person.node.replaceWith(card(person));
@@ -348,6 +380,18 @@ async function save(person, field, value) {
   } catch (error) {
     showError(error.message);
   }
+}
+
+// DB 내용이 바뀔 때마다(다른 기기에서 바꾼 것도) 불린다.
+function receive(data) {
+  const shown = new Map(state.people.filter(p => p.node?.isConnected).map(p => [p.id, p.node]));
+  const sameList = $("view").value === "cards" && state.people.length === data.people.length &&
+    data.people.every((p, i) => p.id === state.people[i].id);
+  state = data;
+  $("title").textContent = `${state.year} 홀리데이 카드 명단`;
+  if (!sameList) return render();
+  for (const p of state.people) shown.get(p.id)?.replaceWith(card(p));
+  summary();
 }
 
 async function load() {
@@ -366,16 +410,16 @@ $("search").oninput = render;
 $("filter").onchange = $("owner").onchange = render;
 $("view").value = location.hash === "#table" ? "table" : "cards";
 $("view").onchange = () => { history.replaceState(null, "", $("view").value === "table" ? "#table" : "#"); render(); };
-$("add").onclick = openForm;
+$("add").onclick = () => openForm();
+$("remove").onclick = removePerson;
 $("fill").onclick = startFill;
 $("fillForm").onsubmit = submitFill;
 $("fillSkip").onclick = () => { skipped.add(filling.id); nextFill(); };
 $("fillClose").onclick = () => $("fillDialog").close();
 $("cancel").onclick = () => $("dialog").close();
 $("form").onsubmit = submitForm;
-window.loadPeople = load;
 if (isWeb) {
-  $("start").hidden = false;
+  $("login").hidden = false;
   document.head.append(el("script", { type: "module", src: "web.js" }));
 } else {
   $("app").hidden = false;

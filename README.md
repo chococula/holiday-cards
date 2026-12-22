@@ -1,18 +1,14 @@
 # 홀리데이 카드 명단
 
-매년 누구에게 카드를 받았고 보냈는지, 올해 누구에게 보낼지를 주소록(Excel/CSV)에 기록합니다.
+매년 누구에게 카드를 받았고 보냈는지, 올해 누구에게 보낼지를 가족이 함께 기록합니다.
 
 **웹에서 쓰기:** https://chococula.github.io/holiday-cards/
 
-주소록은 서버로 전송되지 않습니다. 모든 처리는 브라우저 안에서 이루어지고, 이 저장소에는 프로그램만 있습니다.
+- 허용된 Google 계정으로 로그인해야 명단을 볼 수 있습니다.
+- 명단(이름, 주소, 기록)은 Firebase Firestore에 저장됩니다. 이 저장소에는 프로그램만 있고 명단은 없습니다.
+- 접근 권한은 Firebase 콘솔의 Firestore 규칙에 적은 이메일로 정합니다. 형식은 `firestore.rules.example`에 있습니다.
+- Excel 주소록을 가져오고, 전체 명단을 Excel로 백업할 수 있습니다.
 
-- **컴퓨터의 Chrome/Edge:** 답을 누를 때마다 내 컴퓨터의 주소록 파일에 바로 저장됩니다.
-- **Safari, Firefox, 휴대폰:** 변경 내용이 그 브라우저에 보관됩니다. 다 쓰면 "주소록 내려받기"로 파일을 받으세요.
+**Mac에서 파일로만 쓰기:** 주소록을 이 폴더에 넣고 `카드명단 열기.command`를 더블클릭합니다. 온라인 명단과는 연결되지 않습니다.
 
-**엑셀에서 이름·주소 추출:** 형식이 다른 파일에서 이름 열과 주소 열을 골라 새 주소록을 만듭니다. 원본은 바뀌지 않습니다. 이어서 비어 있는 항목(누구 컨택인지, 주소, 작년에 받음/보냄, 올해 보낼지)만 한 사람씩 물어봅니다.
-
-주소록에는 `이름` 또는 `Name` 열 제목이 필요합니다. 연도별 열(`2025 받음`, `2025 보냄`, `2026 보냄`)은 자동으로 추가됩니다.
-
-**Mac에서 인터넷 없이 쓰기:** 주소록을 이 폴더에 넣고 `카드명단 열기.command`를 더블클릭합니다.
-
-`vendor/`에는 [Pyodide](https://pyodide.org) 314.0.8 (MPL-2.0), [openpyxl](https://openpyxl.readthedocs.io) 3.1.5 (MIT), et_xmlfile 2.0.0 (MIT)이 들어 있습니다.
+`vendor/`에는 [Firebase JS SDK](https://firebase.google.com) 13.5.1 (Apache-2.0), [Pyodide](https://pyodide.org) 314.0.8 (MPL-2.0), [openpyxl](https://openpyxl.readthedocs.io) 3.1.5 (MIT), et_xmlfile 2.0.0 (MIT)이 들어 있습니다.

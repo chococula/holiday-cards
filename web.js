@@ -1,48 +1,167 @@
-// 웹 버전: holiday_cards.py를 브라우저 안에서 실행한다. 주소록은 이 기기를 벗어나지 않는다.
-import { loadPyodide } from "./vendor/pyodide.mjs";
+// 웹 버전: 명단은 Firestore에 있고, Excel 읽기와 쓰기는 브라우저 안의 Python(holiday_cards.py)이 한다.
+import { collection, deleteDoc, doc, FieldPath, onSnapshot, runTransaction, setDoc, writeBatch } from "./vendor/firebase-firestore.js";
+import { db, login, logout, onUser } from "./cloud.js";
 
 const $ = id => document.getElementById(id);
-const canWriteFiles = "showOpenFilePicker" in window;
-let py, book = null; // book: { name, bytes, original, handle, modified, dirty }
-let queue = Promise.resolve();
+const people = collection(db, "people");
+const OWNER = "누구 컨택";
+const now = new Date();
+// 1~2월은 아직 지난 연말 시즌으로 본다.
+const YEAR = now.getFullYear() - (now.getMonth() < 2 ? 1 : 0);
+const COLUMNS = { owner: OWNER, received: `${YEAR - 1} 받음`, sent: `${YEAR - 1} 보냄`, send: `${YEAR} 보냄` };
+const CHOICES = field => field === "owner" ? ["", "공통", "Wife", "Husband"] : ["", "예", "아니오"];
 
-// ---------- 이 브라우저에 보관 ----------
-function store(mode, action) {
-  return new Promise((resolve, reject) => {
-    const open = indexedDB.open("holiday-cards", 1);
-    open.onupgradeneeded = () => open.result.createObjectStore("book");
-    open.onerror = () => reject(open.error);
-    open.onsuccess = () => {
-      const tx = open.result.transaction("book", mode);
-      const request = action(tx.objectStore("book"));
-      tx.oncomplete = () => { open.result.close(); resolve(request.result); };
-      tx.onabort = tx.onerror = () => { open.result.close(); reject(tx.error); };
-    };
+let records = []; // DB의 현재 내용: { id, name, address, status, other, order }
+let stop = null, first = true;
+
+// ---------- DB → 화면 ----------
+function view() {
+  const labels = [...new Set(records.flatMap(r => Object.keys(r.other)))];
+  const years = new Set([COLUMNS.received, COLUMNS.sent, COLUMNS.send]);
+  for (const r of records) for (const key of Object.keys(r.status)) if (key !== OWNER) years.add(key);
+  return {
+    year: YEAR, file: "온라인 명단", columns: COLUMNS, years: [...years].sort(),
+    fields: [{ col: "name", label: "이름", kind: "name" }, { col: "address", label: "주소", kind: "address" },
+      ...labels.map(label => ({ col: "other:" + label, label, kind: "other" }))],
+    people: records.map(r => ({
+      id: r.id,
+      name: r.name || "(이름 없음)",
+      details: [["주소", r.address], ...labels.map(l => [l, r.other[l]])].filter(d => d[1]),
+      missing: ["name", "address"].filter(k => !r[k]),
+      status: { ...r.status },
+      values: { name: r.name, address: r.address, ...Object.fromEntries(labels.map(l => ["other:" + l, r.other[l] || ""])) },
+    })),
+  };
+}
+
+function connect(user) {
+  first = true;
+  $("userName").textContent = `${user.email} · 누르면 온라인에 바로 저장됩니다.`;
+  loginStatus("명단을 불러오는 중…");
+  stop = onSnapshot(people, { includeMetadataChanges: true }, snapshot => {
+    // 아직 서버와 연결되지 않은 빈 결과를 '명단 없음'으로 착각하지 않는다.
+    if (first && snapshot.metadata.fromCache) return;
+    records = snapshot.docs.map(d => ({ name: "", address: "", status: {}, other: {}, order: 0, ...d.data(), id: d.id }))
+      .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
+    window.receive(view());
+    if (first) {
+      first = false;
+      $("login").hidden = true;
+      $("app").hidden = false;
+      $("webControls").hidden = false;
+      if (!records.length) openImport();
+    }
+  }, error => {
+    stop = null;
+    $("app").hidden = $("start").hidden = true;
+    $("login").hidden = $("logoutDenied").hidden = false;
+    $("loginButton").hidden = true;
+    loginStatus(error.code === "permission-denied"
+      ? `${user.email} 계정은 이 명단을 볼 수 없습니다. 허용된 계정으로 다시 로그인하거나 Firebase 규칙에 이메일을 추가해 주세요.`
+      : explain(error));
   });
 }
-const remember = value => store("readwrite", s => s.put(value, "current"));
-const recall = () => store("readonly", s => s.get("current"));
-const forget = () => store("readwrite", s => s.delete("current"));
 
-// ---------- Python ----------
-const ready = (async () => {
-  py = await loadPyodide({ indexURL: new URL("./vendor/", import.meta.url).href });
-  const get = async path => {
-    const response = await fetch(path);
-    if (!response.ok) throw new Error(`${path} (${response.status})`);
-    return response.arrayBuffer();
-  };
-  const [openpyxl, etXmlfile, source] = await Promise.all([
-    get("vendor/openpyxl-3.1.5-py2.py3-none-any.whl"),
-    get("vendor/et_xmlfile-2.0.0-py3-none-any.whl"),
-    get("holiday_cards.py"),
-  ]);
-  py.unpackArchive(openpyxl, "whl");
-  py.unpackArchive(etXmlfile, "whl");
-  py.FS.mkdirTree("/app");
-  py.FS.mkdirTree("/work");
-  py.FS.writeFile("/app/holiday_cards.py", new Uint8Array(source));
-  py.runPython(`
+// ---------- 화면 → DB ----------
+function explain(error) {
+  return {
+    "permission-denied": "저장 권한이 없습니다. 허용된 계정으로 로그인했는지 확인해 주세요.",
+    "unavailable": "인터넷에 연결되지 않아 저장하지 못했습니다. 연결을 확인하고 다시 해 주세요.",
+    "resource-exhausted": "오늘 Firebase 무료 사용량을 넘었습니다. 나중에 다시 해 주세요.",
+    "auth/popup-blocked": "로그인 창이 차단되었습니다. 이 사이트의 팝업을 허용해 주세요.",
+    "auth/network-request-failed": "인터넷 연결을 확인해 주세요.",
+  }[error.code] || error.message;
+}
+
+function checkAnswers(answers) {
+  for (const [field, value] of Object.entries(answers))
+    if (!COLUMNS[field] || !CHOICES(field).includes(value)) throw new Error("잘못된 값입니다.");
+}
+
+const trimmed = values => Object.fromEntries(Object.entries(values).map(([k, v]) => [k, v.trim()]));
+const pathOf = col => col.startsWith("other:") ? new FieldPath("other", col.slice(6)) : new FieldPath(col);
+
+// 가족이 동시에 고쳐도 서로의 답을 지우지 않도록 바뀐 항목만 쓴다.
+async function change(id, plan) {
+  const ref = doc(people, id);
+  await runTransaction(db, async tx => {
+    const current = await tx.get(ref);
+    if (!current.exists()) throw new Error("다른 기기에서 삭제된 사람입니다.");
+    const updates = plan({ status: {}, other: {}, ...current.data() });
+    if (updates.length) tx.update(ref, ...updates.flat());
+  });
+}
+
+const actions = {
+  "/api/people": async () => view(),
+  "/api/update": async ({ id, field, value }) => {
+    checkAnswers({ [field]: value });
+    await change(id, () => [[new FieldPath("status", COLUMNS[field]), value]]);
+  },
+  "/api/fill": async ({ id, values, answers }) => {
+    checkAnswers(answers);
+    await change(id, current => {
+      const updates = [
+        ...Object.entries(trimmed(values)).filter(([, v]) => v).map(([col, v]) => [col, pathOf(col), v, current[col]]),
+        ...Object.entries(answers).filter(([, v]) => v).map(([f, v]) => [f, new FieldPath("status", COLUMNS[f]), v, current.status[COLUMNS[f]]]),
+      ];
+      if (updates.some(([, , , existing]) => existing)) throw new Error("다른 기기에서 이미 입력한 항목이 있습니다. '나중에'를 누른 뒤 다시 열어 주세요.");
+      return updates.map(([, path, value]) => [path, value]);
+    });
+  },
+  "/api/add": async ({ values, answers }) => {
+    checkAnswers(answers);
+    const { name, address, ...rest } = trimmed(values);
+    if (!name || !address) throw new Error("이름과 주소를 입력해 주세요.");
+    if (!answers.owner || !answers.received || !answers.sent) throw new Error("누구 컨택인지, 작년에 받았는지와 보냈는지를 선택해 주세요.");
+    if (!navigator.onLine) throw new Error(explain({ code: "unavailable" }));
+    await setDoc(doc(people), {
+      name, address, order: Date.now(),
+      status: Object.fromEntries(Object.entries(answers).filter(([, v]) => v).map(([f, v]) => [COLUMNS[f], v])),
+      other: Object.fromEntries(Object.entries(rest).filter(([, v]) => v).map(([k, v]) => [k.slice(6), v])),
+    });
+  },
+  "/api/edit": async ({ id, values, before }) => {
+    const changed = Object.entries(trimmed(values)).filter(([col, v]) => v !== (before[col] || ""));
+    await change(id, () => changed.map(([col, v]) => [pathOf(col), v]));
+  },
+  "/api/delete": async ({ id }) => {
+    if (!navigator.onLine) throw new Error(explain({ code: "unavailable" }));
+    await deleteDoc(doc(people, id));
+  },
+};
+
+window.webApi = async (path, body) => {
+  try {
+    return await actions[path](body);
+  } catch (error) {
+    throw new Error(explain(error));
+  }
+};
+
+// ---------- Excel (필요할 때만 불러온다) ----------
+let py, loading;
+function loadPython() {
+  return loading ??= (async () => {
+    const { loadPyodide } = await import("./vendor/pyodide.mjs");
+    const get = async path => {
+      const response = await fetch(path);
+      if (!response.ok) throw new Error(`${path} (${response.status})`);
+      return response.arrayBuffer();
+    };
+    const [runtime, openpyxl, etXmlfile, source] = await Promise.all([
+      loadPyodide({ indexURL: new URL("./vendor/", import.meta.url).href }),
+      get("vendor/openpyxl-3.1.5-py2.py3-none-any.whl"),
+      get("vendor/et_xmlfile-2.0.0-py3-none-any.whl"),
+      get("holiday_cards.py"),
+    ]);
+    py = runtime;
+    py.unpackArchive(openpyxl, "whl");
+    py.unpackArchive(etXmlfile, "whl");
+    py.FS.mkdirTree("/app");
+    py.FS.mkdirTree("/work");
+    py.FS.writeFile("/app/holiday_cards.py", new Uint8Array(source));
+    py.runPython(`
 import sys, json
 sys.path.insert(0, "/app")
 import holiday_cards as app
@@ -55,12 +174,6 @@ def attempt(action):
     except Exception as e:
         return json.dumps({"error": f"처리하지 못했습니다: {e}"}, ensure_ascii=False)
 
-def open_book(name, year):
-    def action():
-        global book
-        book = app.AddressBook("/work/" + name, year)
-    return attempt(action)
-
 def scan(name):
     def action():
         global sheets
@@ -68,20 +181,18 @@ def scan(name):
         return [{"title": t, "columns": len(r[0]), "rows": r[:15], **app.guess(r)} for t, r in sheets.items()]
     return attempt(action)
 
-def extracted(options, save_as=None):
-    def action():
-        o = json.loads(options)
-        people = app.extract(sheets[o["title"]], o["header"], o["names"], o["addresses"])
-        if save_as:
-            app.write_extracted(people, "/work/" + save_as)
-        return {"count": len(people), "noName": sum(not n for n, a in people),
-                "noAddress": sum(not a for n, a in people), "sample": people[:8]}
-    return attempt(action)
+def extract(options):
+    o = json.loads(options)
+    return attempt(lambda: app.extract(sheets[o["title"]], o["header"], o["names"], o["addresses"]))
 
-def call(path, body):
-    return attempt(lambda: app.dispatch(book, path, json.loads(body)))
+def write(table, name):
+    return attempt(lambda: app.write_table(json.loads(table), "/work/" + name))
 `);
-})();
+  })().catch(error => {
+    loading = null;
+    throw new Error("Excel 기능을 불러오지 못했습니다. 다시 해 주세요. (" + error.message + ")");
+  });
+}
 
 function python(name, ...args) {
   const result = JSON.parse(py.globals.get(name)(...args));
@@ -89,76 +200,6 @@ function python(name, ...args) {
   return result.ok;
 }
 
-const filePath = () => "/work/" + book.name;
-
-function loadBytes(bytes) {
-  const now = new Date();
-  // 1~2월은 아직 지난 연말 시즌으로 본다.
-  const year = now.getFullYear() - (now.getMonth() < 2 ? 1 : 0);
-  py.FS.writeFile(filePath(), bytes);
-  python("open_book", book.name, year);
-  book.bytes = bytes;
-}
-
-async function writeToDisk(bytes) {
-  const writable = await book.handle.createWritable();
-  try {
-    await writable.write(bytes);
-    await writable.close();
-  } catch (error) {
-    await writable.abort().catch(() => {});
-    throw error;
-  }
-  book.modified = (await book.handle.getFile()).lastModified;
-}
-
-async function run(path, body) {
-  if (!book) throw new Error("먼저 주소록을 열어 주세요.");
-  if (path === "/api/people" || path === "/export") {
-    if (book.handle) await reloadIfChanged();
-    return python("call", path, "{}");
-  }
-  if (book.handle && await reloadIfChanged())
-    throw new Error("주소록 파일이 다른 곳에서 바뀌어 다시 읽어야 합니다. 새로고침한 뒤 다시 해 주세요.");
-  const before = book.bytes;
-  const result = python("call", path, JSON.stringify(body));
-  const after = py.FS.readFile(filePath());
-  try {
-    if (book.handle) await writeToDisk(after);
-    await remember({ ...book, bytes: after, dirty: !book.handle });
-  } catch (error) {
-    if (!book.handle) {
-      loadBytes(before);
-      throw new Error("이 브라우저에 저장하지 못했습니다: " + error.message);
-    }
-    // 디스크에 쓰지 못했으면 화면도 실제 파일 내용으로 되돌린다.
-    const file = await book.handle.getFile().catch(() => null);
-    loadBytes(file ? new Uint8Array(await file.arrayBuffer()) : before);
-    if (file) book.modified = file.lastModified;
-    throw new Error("파일에 저장하지 못했습니다. 주소록이 Excel에 열려 있으면 닫고 다시 해 주세요. (" + error.message + ")");
-  }
-  book.bytes = after;
-  book.dirty = !book.handle;
-  showControls();
-  return result;
-}
-
-async function reloadIfChanged() {
-  const file = await book.handle.getFile();
-  if (file.lastModified === book.modified) return false;
-  loadBytes(new Uint8Array(await file.arrayBuffer()));
-  book.modified = file.lastModified;
-  return true;
-}
-
-// 연달아 눌러도 한 번에 하나씩 저장한다.
-window.webApi = (path, body) => {
-  const task = queue.then(() => run(path, body));
-  queue = task.catch(() => {});
-  return task;
-};
-
-// ---------- 열기와 내려받기 ----------
 function download(name, data, type = "application/octet-stream") {
   const link = document.createElement("a");
   link.href = URL.createObjectURL(new Blob([data], { type }));
@@ -167,106 +208,78 @@ function download(name, data, type = "application/octet-stream") {
   setTimeout(() => URL.revokeObjectURL(link.href), 60000);
 }
 
-async function openFile(file, handle, saved) {
-  status("주소록을 여는 중…");
-  await ready;
-  const name = file ? file.name : saved.name;
-  if (!/\.(xlsx|csv)$/i.test(name)) throw new Error(".xlsx 또는 .csv 파일만 쓸 수 있습니다. Excel에서 .xlsx로 다시 저장해 주세요.");
-  const bytes = file ? new Uint8Array(await file.arrayBuffer()) : saved.bytes;
-  const previous = book;
-  book = { name, original: bytes, dirty: false, ...saved, handle, modified: file?.lastModified };
-  try {
-    loadBytes(bytes);
-  } catch (error) {
-    book = previous;
-    throw error;
-  }
-  await remember(book).catch(() => {});
-  $("start").hidden = true;
-  $("app").hidden = false;
-  showControls();
-  await window.loadPeople();
+function tableOf(chosen) {
+  const { fields, years } = view();
+  const labels = fields.filter(f => f.kind === "other").map(f => f.label);
+  return [["이름", OWNER, "주소", ...labels, ...years],
+    ...chosen.map(r => [r.name, r.status[OWNER] || "", r.address, ...labels.map(l => r.other[l] || ""), ...years.map(y => r.status[y] || "")])];
 }
 
-function showControls() {
-  $("webControls").hidden = false;
-  $("saveNote").textContent = book.handle
-    ? "답을 누르면 내 컴퓨터의 파일에 바로 저장됩니다."
-    : book.dirty ? "변경 내용이 이 브라우저에만 있습니다. 끝나면 주소록을 내려받으세요." : "변경 내용은 이 브라우저에 보관됩니다.";
-  $("downloadBook").hidden = !!book.handle;
-  $("downloadOriginal").hidden = !book.handle;
-}
-
+const loginStatus = message => { $("loginStatus").textContent = message; };
 const status = message => { $("startStatus").textContent = message; };
-const attempt = action => async (...args) => {
+const guard = (show, action) => async (...args) => {
   try {
     await action(...args);
   } catch (error) {
-    if (error.name === "AbortError") return status("");
-    status(error.message);
+    show(explain(error));
   }
 };
 
-$("openBook").onclick = attempt(async () => {
-  if (!canWriteFiles) return $("fileInput").click();
-  const [handle] = await showOpenFilePicker({
-    types: [{ description: "주소록", accept: {
-      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": [".xlsx"], "text/csv": [".csv"] } }],
-  });
-  if (await handle.requestPermission({ mode: "readwrite" }) !== "granted")
-    throw new Error("파일에 저장하려면 편집 권한을 허용해 주세요.");
-  await openFile(await handle.getFile(), handle);
-});
-$("fileInput").onchange = attempt(async () => {
-  const file = $("fileInput").files[0];
-  $("fileInput").value = "";
-  if (file) await openFile(file, null);
-});
-$("downloadBook").onclick = async () => {
-  await queue;
-  download(book.name, book.bytes);
-};
-$("downloadOriginal").onclick = () => download("원본-" + book.name, book.original);
-$("closeBook").onclick = async () => {
-  await queue;
-  if (book.dirty && !confirm("변경한 주소록을 내려받으셨나요? 닫으면 이 브라우저에 보관된 내용이 지워집니다.")) return;
-  await forget();
-  location.reload();
-};
-$("exportList").onclick = async event => {
-  event.preventDefault();
+$("backup").onclick = guard(window.showError, async () => {
+  $("backup").disabled = true;
   try {
-    const { name, text } = await window.webApi("/export");
-    download(name, "\ufeff" + text, "text/csv;charset=utf-8");
-  } catch (error) {
-    window.showError(error.message);
+    await loadPython();
+    const name = `홀리데이카드-${new Date().toLocaleDateString("sv")}.xlsx`;
+    python("write", JSON.stringify(tableOf(records)), name);
+    download(name, py.FS.readFile("/work/" + name));
+  } finally {
+    $("backup").disabled = false;
   }
+});
+$("exportList").onclick = event => {
+  event.preventDefault();
+  const rows = tableOf(records.filter(r => r.status[COLUMNS.send] === "예"));
+  const text = rows.map(r => r.map(v => `"${v.replaceAll('"', '""')}"`).join(",")).join("\r\n");
+  download(`${YEAR} 카드 발송 명단.csv`, "\ufeff" + text, "text/csv;charset=utf-8");
 };
 
-// ---------- 이름·주소 추출 ----------
-let source = null; // { name, sheets }
+// ---------- Excel 가져오기 ----------
+let sheets = null;
+
+function openImport() {
+  $("start").hidden = false;
+  $("closeImport").hidden = !records.length;
+  status("");
+}
 
 function options() {
   const checked = kind => [...document.querySelectorAll(`#columns input[data-kind=${kind}]:checked`)].map(i => +i.value);
   return { title: $("sheet").value, header: +$("headerRow").value, names: checked("names"), addresses: checked("addresses") };
 }
 
+const keyOf = p => JSON.stringify([p.name, p.address].map(v => v.replace(/\s/g, "").toLowerCase()));
+
 function preview() {
   const chosen = options();
-  const result = python("extracted", JSON.stringify(chosen));
+  const found = python("extract", JSON.stringify(chosen));
+  const existing = new Set(records.map(keyOf));
+  const fresh = found.filter(p => !existing.has(keyOf(p)));
   const row = (cells, tag) => {
     const tr = document.createElement("tr");
     for (const cell of cells) tr.append(Object.assign(document.createElement(tag), { textContent: cell || "(비어 있음)" }));
     return tr;
   };
-  $("preview").replaceChildren(row(["이름", "주소"], "th"), ...result.sample.map(r => row(r, "td")));
-  $("extractNote").textContent = `${result.count}명 추출 · 이름 없음 ${result.noName} · 주소 없음 ${result.noAddress}` +
-    (result.count > result.sample.length ? ` · 처음 ${result.sample.length}명만 미리보기` : "");
-  $("makeBook").disabled = !chosen.names.length || !chosen.addresses.length || !result.count;
+  const rest = p => Object.entries({ ...p.status, ...p.other }).map(([k, v]) => `${k}: ${v}`).join(", ");
+  $("preview").replaceChildren(row(["이름", "주소", "함께 가져올 내용"], "th"), ...fresh.slice(0, 8).map(p => row([p.name, p.address, rest(p)], "td")));
+  $("extractNote").textContent = `가져올 사람 ${fresh.length}명 · 이름 없음 ${fresh.filter(p => !p.name).length} · 주소 없음 ${fresh.filter(p => !p.address).length}` +
+    (found.length > fresh.length ? ` · 이미 있어서 건너뜀 ${found.length - fresh.length}` : "") +
+    (fresh.length > 8 ? " · 처음 8명만 미리보기" : "");
+  $("importPeople").disabled = !chosen.names.length || !fresh.length;
+  return fresh;
 }
 
 function showColumns(useGuess) {
-  const sheet = source.sheets.find(s => s.title === $("sheet").value);
+  const sheet = sheets.find(s => s.title === $("sheet").value);
   if (useGuess) {
     const rows = [["-1", "제목 행 없음"], ...sheet.rows.map((r, i) => [i, `${i + 1}행: ${r.filter(Boolean).slice(0, 4).join(", ") || "(빈 줄)"}`])];
     $("headerRow").replaceChildren(...rows.map(([v, t]) => new Option(t, v)));
@@ -283,7 +296,7 @@ function showColumns(useGuess) {
       if (!example && header >= 0 && !sheet.rows[header][c]) continue;
       const input = Object.assign(document.createElement("input"), { type: "checkbox", value: c, checked: kept[kind].includes(c) });
       input.dataset.kind = kind;
-      input.onchange = preview;
+      input.onchange = guard(status, async () => { preview(); });
       const label = document.createElement("label");
       label.append(input, example ? `${title} (예: ${example})` : title);
       box.append(label);
@@ -293,50 +306,94 @@ function showColumns(useGuess) {
   preview();
 }
 
-async function startExtract(file) {
-  status("파일을 읽는 중…");
-  await ready;
+async function readFile(file) {
+  $("extract").hidden = true;
   if (!/\.(xlsx|csv)$/i.test(file.name)) throw new Error(".xlsx 또는 .csv 파일만 쓸 수 있습니다. Excel에서 .xlsx로 다시 저장해 주세요.");
+  status("파일을 읽는 중… (처음에는 조금 걸립니다)");
+  await loadPython();
   py.FS.writeFile("/work/" + file.name, new Uint8Array(await file.arrayBuffer()));
-  source = { name: file.name, sheets: python("scan", file.name) };
-  $("sheet").replaceChildren(...source.sheets.map(s => new Option(s.title, s.title)));
-  $("sheet").value = (source.sheets.find(s => s.names.length && s.addresses.length) || source.sheets[0]).title;
+  sheets = python("scan", file.name);
+  $("sheet").replaceChildren(...sheets.map(s => new Option(s.title, s.title)));
+  $("sheet").value = (sheets.find(s => s.names.length && s.addresses.length) || sheets[0]).title;
   $("extract").hidden = false;
   showColumns(true);
   status("");
 }
 
-$("sheet").onchange = () => showColumns(true);
-$("headerRow").onchange = () => showColumns(false);
-$("extractBook").onclick = () => $("extractInput").click();
-$("extractInput").onchange = attempt(async () => {
-  const file = $("extractInput").files[0];
-  $("extractInput").value = "";
-  if (file) await startExtract(file);
+$("sheet").onchange = guard(status, async () => showColumns(true));
+$("headerRow").onchange = guard(status, async () => showColumns(false));
+$("chooseFile").onclick = () => $("fileInput").click();
+$("fileInput").onchange = guard(status, async () => {
+  const file = $("fileInput").files[0];
+  $("fileInput").value = "";
+  if (file) await readFile(file);
 });
-$("makeBook").onclick = attempt(async () => {
-  const last = await recall().catch(() => null);
-  if (last?.dirty && !confirm(`내려받지 않은 '${last.name}'의 변경 내용이 이 브라우저에 있습니다. 새 주소록으로 바꿀까요?`)) return;
-  const name = source.name.replace(/\.[^.]+$/, "") + "-이름주소.xlsx";
-  python("extracted", JSON.stringify(options()), name);
-  await openFile(new File([py.FS.readFile("/work/" + name)], name), null);
-  book.dirty = true; // 아직 이 브라우저에만 있는 새 파일이다.
-  await remember(book);
-  showControls();
+$("openImport").onclick = openImport;
+$("closeImport").onclick = () => { $("start").hidden = true; };
+$("importPeople").onclick = guard(status, async () => {
+  const fresh = preview();
+  if (!navigator.onLine) throw new Error(explain({ code: "unavailable" }));
+  $("importPeople").disabled = true;
+  status(`${fresh.length}명을 저장하는 중…`);
+  try {
+    const start = Date.now();
+    for (let i = 0; i < fresh.length; i += 400) {
+      const batch = writeBatch(db);
+      fresh.slice(i, i + 400).forEach((p, j) => batch.set(doc(people), { ...p, order: start + (i + j) / 10000 }));
+      await batch.commit();
+    }
+  } finally {
+    $("importPeople").disabled = false;
+  }
+  status("");
+  $("start").hidden = $("extract").hidden = true;
   window.startFill(); // 파일에 없던 항목을 바로 물어본다.
 });
 
-const saved = await recall().catch(() => null);
+// DB 연결 전에 이 브라우저에 보관하던 주소록이 있으면 가져올 수 있게 한다.
+const saved = await new Promise(resolve => {
+  const open = indexedDB.open("holiday-cards", 1);
+  open.onupgradeneeded = () => open.result.createObjectStore("book");
+  open.onerror = () => resolve(null);
+  open.onsuccess = () => {
+    const request = open.result.transaction("book").objectStore("book").get("current");
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => resolve(null);
+  };
+});
 if (saved) {
   $("resume").hidden = false;
-  $("resume").textContent = `이어서 열기: ${saved.name}`;
-  $("resume").onclick = attempt(async () => {
-    if (!saved.handle) return openFile(null, null, saved);
-    if (await saved.handle.requestPermission({ mode: "readwrite" }) !== "granted")
-      throw new Error("파일에 저장하려면 편집 권한을 허용해 주세요.");
-    await openFile(await saved.handle.getFile(), saved.handle);
+  $("resume").textContent = `전에 쓰던 주소록 가져오기: ${saved.name}`;
+  $("resume").onclick = guard(status, async () => {
+    if (!saved.handle) return readFile(new File([saved.bytes], saved.name));
+    if (await saved.handle.requestPermission({ mode: "read" }) !== "granted") throw new Error("파일을 읽도록 허용해 주세요.");
+    await readFile(await saved.handle.getFile());
   });
 }
-status("프로그램을 준비하는 중… (처음에는 조금 걸립니다)");
-$("openBook").disabled = $("extractBook").disabled = false;
-ready.then(() => status(""), error => status("프로그램을 불러오지 못했습니다. 새로고침해 주세요. (" + error.message + ")"));
+
+// ---------- 로그인 ----------
+$("loginButton").onclick = async () => {
+  try {
+    loginStatus("");
+    await login();
+  } catch (error) {
+    if (!["auth/popup-closed-by-user", "auth/cancelled-popup-request"].includes(error.code)) loginStatus(explain(error));
+  }
+};
+$("logout").onclick = $("logoutDenied").onclick = async () => {
+  stop?.();
+  await logout();
+  location.reload(); // 화면과 메모리에 남은 명단을 지운다.
+};
+onUser(user => {
+  stop?.();
+  stop = null;
+  if (user) {
+    $("loginButton").hidden = true;
+    return connect(user);
+  }
+  records = [];
+  $("app").hidden = $("start").hidden = true;
+  $("login").hidden = $("loginButton").hidden = false;
+  loginStatus("");
+});
