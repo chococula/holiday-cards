@@ -34,7 +34,8 @@ ADDRESS_LIKE = re.compile(
     r"[가-힣]+(시|도|군|구|읍|면|동|로|길)\s.*\d|\d+\s+\S.*\b(st|street|ave|avenue|rd|road|dr|drive|ln|lane|blvd|way|ct|court|pl|place|cir|circle|pkwy|ter|terrace)\b", re.I)
 NAME_LIKE = re.compile(r"[가-힣]{2,5}|[^\W\d_][^\d@:/]{0,40}\s[^\d@:/]{1,40}")
 STATUS = re.compile(r"\d{4} (받음|보낼 예정|보냄)")
-OWNER = "누구 컨택"
+OWNER = "누구 컨택"  # 화면과 Excel에는 Owner로 표시한다.
+FOLLOW_UP = "Follow up"
 ROW_NUMBERS = {"번호", "순번", "no", "#"}
 VALUES = {"", "예", "아니오"}
 OWNERS = {"", "공통", "Wife", "Husband"}
@@ -45,7 +46,7 @@ class UserError(Exception):
 
 
 def is_answer(header):
-    return header == OWNER or bool(STATUS.fullmatch(header))
+    return header in (OWNER, FOLLOW_UP) or bool(STATUS.fullmatch(header))
 
 
 def norm(value):
@@ -152,6 +153,8 @@ def extract(rows, header, names, addresses):
         for c, h in enumerate(headers):
             if not h or not row[c] or c in names or c in addresses or norm(h) in ROW_NUMBERS:
                 continue
+            if norm(h) == "owner" and row[c] in OWNERS:
+                h = OWNER
             valid = is_answer(h) and row[c] in (OWNERS if h == OWNER else VALUES)
             (status if valid else other)[h] = row[c]
         person = {"name": name, "address": address, "status": status, "other": other}
