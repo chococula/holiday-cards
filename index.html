@@ -248,7 +248,10 @@ function showCrash(message) {
   $("loginStatus").textContent = `화면을 불러오지 못했습니다. 새로고침해 주세요. (${message})`;
   showError(`문제가 생겼습니다. 새로고침해 주세요. (${message})`);
 }
-addEventListener("error", event => showCrash(event.message || "파일을 불러오지 못함"), true);
+addEventListener("error", event => {
+  // 프로그램 자체의 오류만 알린다. 다른 파일(광고 차단 등)이 막힌 것은 무시한다.
+  if (event.message || event.target.src?.includes("web.js")) showCrash(event.message || "파일을 불러오지 못함");
+}, true);
 addEventListener("unhandledrejection", event => showCrash(event.reason?.message || event.reason));
 
 function el(tag, props = {}, ...children) {
