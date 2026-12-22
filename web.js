@@ -356,7 +356,7 @@ $("importPeople").onclick = guard(status, async () => {
     const start = Date.now();
     for (let i = 0; i < fresh.length; i += 400) {
       const batch = writeBatch(db);
-      fresh.slice(i, i + 400).forEach((p, j) => batch.set(doc(people), { ...p, order: start + (i + j) / 10000 }));
+      fresh.slice(i, i + 400).forEach((p, j) => batch.set(doc(people), { ...p, order: start + i + j }));
       await batch.commit();
     }
   } finally {

@@ -31,12 +31,17 @@
   button.yes[aria-pressed=true] { background:var(--yes); }
   button.no[aria-pressed=true] { background:var(--no); }
   .bar { z-index:2; }
+  .views { display:flex; gap:8px; margin-top:14px; }
+  .views button { flex:1 1 0; max-width:220px; }
+  .link { background:none; border:0; padding:0; min-height:0; min-width:0; font-weight:600; text-decoration:underline; text-underline-offset:3px; text-align:left; }
+  td.number { color:var(--sub); font-weight:400; min-width:0; }
   .primary { background:var(--yes); color:#fff; border-color:transparent; }
   .scroll { overflow-x:auto; border:1px solid var(--line); border-radius:10px; background:var(--card); }
   table { border-collapse:collapse; width:100%; font-size:14px; }
   th, td { text-align:left; padding:9px 12px; border-bottom:1px solid var(--line); vertical-align:top; min-width:84px; }
   th { color:var(--sub); font-weight:600; white-space:nowrap; }
-  td:first-child { font-weight:600; white-space:nowrap; }
+  td:nth-child(2) { font-weight:600; white-space:nowrap; }
+  #preview td:first-child { font-weight:600; } #preview td:nth-child(2) { font-weight:400; white-space:normal; }
   tr:last-child td { border-bottom:0; }
   td.yes { color:var(--good); font-weight:600; } td.no { color:var(--bad); } td.none { color:var(--sub); }
   :root { --good:#1f6b46; --bad:#a13a32; }
@@ -102,6 +107,10 @@
     <button id="backup" type="button">Excel로 백업</button>
     <button id="logout" type="button">로그아웃</button>
   </div>
+  <div class="views" role="group" aria-label="보기 방식">
+    <button id="showCards" class="yes" type="button">한 명씩 체크</button>
+    <button id="showList" class="yes" type="button">전체 리스트</button>
+  </div>
   <div class="bar">
     <input id="search" type="search" placeholder="이름, 주소 검색" aria-label="검색">
     <select id="filter" aria-label="보기">
@@ -118,10 +127,6 @@
       <option>Wife</option>
       <option>Husband</option>
       <option value="">컨택 미정</option>
-    </select>
-    <select id="view" aria-label="보기 방식">
-      <option value="cards">체크하기</option>
-      <option value="table">표로 보기</option>
     </select>
     <button id="add" class="primary" type="button">새 사람 추가</button>
     <button id="fill" type="button" hidden></button>
@@ -227,9 +232,10 @@ function table(people) {
   // 비어 있는 열은 빼서 표를 읽기 쉽게 한다.
   const labels = [...new Set(state.fields.filter(f => f.kind !== "name").map(f => f.label))]
     .filter(label => people.some(p => p.details.some(d => d[0] === label)));
-  const head = el("tr", {}, ...["이름", "누구 컨택", ...labels, ...state.years].map(t => el("th", { textContent: t, scope: "col" })));
-  const rows = people.map(p => el("tr", {},
-    el("td", { textContent: p.name }),
+  const head = el("tr", {}, ...["번호", "이름", "누구 컨택", ...labels, ...state.years].map(t => el("th", { textContent: t, scope: "col" })));
+  const rows = people.map((p, i) => el("tr", {},
+    el("td", { textContent: i + 1, className: "number" }),
+    el("td", {}, isWeb ? el("button", { textContent: p.name, className: "link", type: "button", title: "수정", onclick: () => openForm(p) }) : p.name),
     el("td", { textContent: answer(p, "owner") || "미정", className: answer(p, "owner") ? "" : "none" }),
     ...labels.map(label => el("td", { textContent: (p.details.find(d => d[0] === label) || ["", ""])[1] })),
     ...state.years.map(year => {
@@ -359,7 +365,11 @@ function summary() {
   $("fill").textContent = `빠진 항목 채우기 (${missing}명)`;
 }
 
+let listView = location.hash === "#list";
+
 function render() {
+  $("showCards").setAttribute("aria-pressed", !listView);
+  $("showList").setAttribute("aria-pressed", listView);
   const query = $("search").value.trim().toLowerCase();
   const matches = {
     all: () => true,
@@ -374,7 +384,7 @@ function render() {
     matches(p) &&
     (owner === "all" || answer(p, "owner") === owner) &&
     (p.name + " " + p.details.map(d => d[1]).join(" ")).toLowerCase().includes(query));
-  $("list").replaceChildren(...($("view").value === "table" && shown.length ? [table(shown)] : shown.map(card)));
+  $("list").replaceChildren(...(listView && shown.length ? [table(shown)] : shown.map(card)));
   if (!shown.length) $("list").append(el("p", { className: "sub", textContent: "해당하는 사람이 없습니다." }));
   summary();
 }
@@ -396,7 +406,7 @@ async function save(person, field, value) {
 // DB 내용이 바뀔 때마다(다른 기기에서 바꾼 것도) 불린다.
 function receive(data) {
   const shown = new Map(state.people.filter(p => p.node?.isConnected).map(p => [p.id, p.node]));
-  const sameList = $("view").value === "cards" && state.people.length === data.people.length &&
+  const sameList = !listView && state.people.length === data.people.length &&
     data.people.every((p, i) => p.id === state.people[i].id);
   state = data;
   $("title").textContent = `${state.year} 홀리데이 카드 명단`;
@@ -419,8 +429,18 @@ async function load() {
 
 $("search").oninput = render;
 $("filter").onchange = $("owner").onchange = render;
-$("view").value = location.hash === "#table" ? "table" : "cards";
-$("view").onchange = () => { history.replaceState(null, "", $("view").value === "table" ? "#table" : "#"); render(); };
+function switchView(list) {
+  listView = list;
+  history.replaceState(null, "", list ? "#list" : "#");
+  if (list) {
+    // '전체' 리스트이므로 걸려 있던 검색과 필터를 푼다.
+    $("search").value = "";
+    $("filter").value = $("owner").value = "all";
+  }
+  render();
+}
+$("showCards").onclick = () => switchView(false);
+$("showList").onclick = () => switchView(true);
 $("add").onclick = () => openForm();
 $("remove").onclick = removePerson;
 $("fill").onclick = startFill;
