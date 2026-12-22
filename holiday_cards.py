@@ -34,11 +34,17 @@ ADDRESS_LIKE = re.compile(
     r"[가-힣]+(시|도|군|구|읍|면|동|로|길)\s.*\d|\d+\s+\S.*\b(st|street|ave|avenue|rd|road|dr|drive|ln|lane|blvd|way|ct|court|pl|place|cir|circle|pkwy|ter|terrace)\b", re.I)
 NAME_LIKE = re.compile(r"[가-힣]{2,5}|[^\W\d_][^\d@:/]{0,40}\s[^\d@:/]{1,40}")
 STATUS = re.compile(r"\d{4} (받음|보냄)")
+OWNER = "누구 컨택"
 VALUES = {"", "예", "아니오"}
+OWNERS = {"", "공통", "Wife", "Husband"}
 
 
 class UserError(Exception):
     pass
+
+
+def is_answer(header):
+    return header == OWNER or bool(STATUS.fullmatch(header))
 
 
 def norm(value):
@@ -163,7 +169,7 @@ def write_extracted(people, path):
 class AddressBook:
     def __init__(self, path, year, sheet=None):
         self.path, self.sheet, self.year = Path(path), sheet, year
-        self.columns = {"received": f"{year - 1} 받음", "sent": f"{year - 1} 보냄", "send": f"{year} 보냄"}
+        self.columns = {"owner": OWNER, "received": f"{year - 1} 받음", "sent": f"{year - 1} 보냄", "send": f"{year} 보냄"}
         self.lock = threading.Lock()
         self.backed_up = False
         self.load()
@@ -199,15 +205,15 @@ class AddressBook:
     def describe(self):
         names, addresses = self.name_columns(), self.address_columns()
         fields = [{"col": i, "label": h, "kind": "name" if i in names else "address" if i in addresses else "other"}
-                  for i, h in enumerate(self.headers) if h and not STATUS.fullmatch(h)]
+                  for i, h in enumerate(self.headers) if h and not is_answer(h)]
         if not addresses:
             fields.append({"col": -1, "label": "주소", "kind": "address"})  # 저장할 때 열을 새로 만든다.
-        years = sorted({h for h in self.headers if STATUS.fullmatch(h)} | set(self.columns.values()))
+        years = sorted({h for h in self.headers if STATUS.fullmatch(h)} | set(self.columns.values()) - {OWNER})
         return {"fields": fields, "years": years, "columns": self.columns, "people": self.people()}
 
     def people(self):
         names, addresses = self.name_columns(), self.address_columns()
-        status = {i for i, h in enumerate(self.headers) if STATUS.fullmatch(h)}
+        status = {i for i, h in enumerate(self.headers) if is_answer(h)}
         result = []
         for i, row in enumerate(self.rows[self.header_at + 1:], self.header_at + 1):
             row = row + [""] * (len(self.headers) - len(row))
@@ -261,6 +267,8 @@ class AddressBook:
             raise UserError("이름과 주소를 입력해 주세요.")
         if not answers.get("received") or not answers.get("sent"):
             raise UserError("작년에 받았는지, 작년에 보냈는지를 선택해 주세요.")
+        if not answers.get("owner"):
+            raise UserError("누구 컨택인지 선택해 주세요.")
         with self.writing():
             row = max(i for i, r in enumerate(self.rows) if any(r)) + 1
             if self.path.suffix.lower() == ".csv":
@@ -358,7 +366,8 @@ def dispatch(book, path, data=None):
                 return {"name": f"{book.year} 카드 발송 명단.csv", "text": book.export()}
             return {"year": book.year, "file": book.path.name, **book.describe()}
     answers = data["answers"] if path in ("/api/add", "/api/fill") else {data["field"]: data["value"]}
-    if not set(answers) <= set(book.columns) or not set(answers.values()) <= VALUES:
+    if not set(answers) <= set(book.columns) or any(
+            v not in (OWNERS if f == "owner" else VALUES) for f, v in answers.items()):
         raise UserError("잘못된 값입니다.")
     if path == "/api/add":
         book.add(data["values"], answers)

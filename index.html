@@ -24,6 +24,7 @@
   .info { flex:1 1 260px; min-width:0; }
   .info strong { font-size:18px; }
   .question { display:flex; align-items:center; justify-content:flex-end; gap:6px; margin-bottom:6px; }
+  .question { flex-wrap:wrap; }
   .question span { font-size:14px; margin-right:6px; }
   button { cursor:pointer; min-width:68px; }
   button[aria-pressed=true] { color:#fff; border-color:transparent; }
@@ -102,6 +103,13 @@
       <option value="yes">보낼 사람</option>
       <option value="no">안 보낼 사람</option>
     </select>
+    <select id="owner" aria-label="누구 컨택">
+      <option value="all">모든 컨택</option>
+      <option>공통</option>
+      <option>Wife</option>
+      <option>Husband</option>
+      <option value="">컨택 미정</option>
+    </select>
     <select id="view" aria-label="보기 방식">
       <option value="cards">체크하기</option>
       <option value="table">표로 보기</option>
@@ -174,10 +182,12 @@ function el(tag, props = {}, ...children) {
   return node;
 }
 
+const choices = field => field === "owner" ? ["공통", "Wife", "Husband"] : ["예", "아니오"];
+
 function question(person, field, label) {
   const row = el("div", { className: "question" }, el("span", { textContent: label }));
-  for (const [value, cls] of [["예", "yes"], ["아니오", "no"]]) {
-    const button = el("button", { textContent: value, className: cls, type: "button" });
+  for (const value of choices(field)) {
+    const button = el("button", { textContent: value, className: value === "아니오" ? "no" : "yes", type: "button" });
     button.setAttribute("aria-pressed", answer(person, field) === value);
     button.setAttribute("aria-label", `${person.name}, ${label} ${value}`);
     // 선택된 답을 다시 누르면 미정으로 돌아간다.
@@ -192,9 +202,7 @@ function card(person) {
   for (const [key, value] of person.details)
     info.append(el("div", { className: "sub", textContent: `${key}: ${value}` }));
   const node = el("div", { className: "person" }, info, el("div", {},
-    question(person, "received", `${state.year - 1}년에 카드를 받았나요?`),
-    question(person, "sent", `${state.year - 1}년에 카드를 보냈나요?`),
-    question(person, "send", `${state.year}년에 보낼까요?`)));
+    ...questions().map(([field, label]) => question(person, field, label))));
   person.node = node;
   return node;
 }
@@ -203,9 +211,10 @@ function table(people) {
   // 비어 있는 열은 빼서 표를 읽기 쉽게 한다.
   const labels = [...new Set(state.fields.filter(f => f.kind !== "name").map(f => f.label))]
     .filter(label => people.some(p => p.details.some(d => d[0] === label)));
-  const head = el("tr", {}, ...["이름", ...labels, ...state.years].map(t => el("th", { textContent: t, scope: "col" })));
+  const head = el("tr", {}, ...["이름", "누구 컨택", ...labels, ...state.years].map(t => el("th", { textContent: t, scope: "col" })));
   const rows = people.map(p => el("tr", {},
     el("td", { textContent: p.name }),
+    el("td", { textContent: answer(p, "owner") || "미정", className: answer(p, "owner") ? "" : "none" }),
     ...labels.map(label => el("td", { textContent: (p.details.find(d => d[0] === label) || ["", ""])[1] })),
     ...state.years.map(year => {
       const value = p.status[year] || "";
@@ -221,7 +230,7 @@ const fieldInput = f => {
   return el("label", { textContent: f.label }, box);
 };
 const fieldChoice = (field, label, required) => {
-  const select = el("select", { required }, ...[["", required ? "선택해 주세요" : "미정"], ["예", "예"], ["아니오", "아니오"]]
+  const select = el("select", { required }, ...[["", required ? "선택해 주세요" : "미정"], ...choices(field).map(v => [v, v])]
     .map(([value, textContent]) => el("option", { value, textContent })));
   select.dataset.answer = field;
   return el("label", { textContent: label }, select);
@@ -233,7 +242,7 @@ const formData = root => ({
 });
 
 // ---------- 빠진 항목 채우기 ----------
-const questions = () => [["received", `${state.year - 1}년에 카드를 받았나요?`],
+const questions = () => [["owner", "누구 컨택인가요?"], ["received", `${state.year - 1}년에 카드를 받았나요?`],
   ["sent", `${state.year - 1}년에 카드를 보냈나요?`], ["send", `${state.year}년에 보낼까요?`]];
 const incomplete = p => p.missing.length > 0 || questions().some(([field]) => !answer(p, field));
 let skipped = new Set(), filling = null;
@@ -318,8 +327,10 @@ function summary() {
 function render() {
   const query = $("search").value.trim().toLowerCase();
   const wanted = { todo: "", yes: "예", no: "아니오" }[$("filter").value];
+  const owner = $("owner").value;
   const shown = state.people.filter(p =>
     (wanted === undefined || answer(p, "send") === wanted) &&
+    (owner === "all" || answer(p, "owner") === owner) &&
     (p.name + " " + p.details.map(d => d[1]).join(" ")).toLowerCase().includes(query));
   $("list").replaceChildren(...($("view").value === "table" && shown.length ? [table(shown)] : shown.map(card)));
   if (!shown.length) $("list").append(el("p", { className: "sub", textContent: "해당하는 사람이 없습니다." }));
@@ -352,7 +363,7 @@ async function load() {
 }
 
 $("search").oninput = render;
-$("filter").onchange = render;
+$("filter").onchange = $("owner").onchange = render;
 $("view").value = location.hash === "#table" ? "table" : "cards";
 $("view").onchange = () => { history.replaceState(null, "", $("view").value === "table" ? "#table" : "#"); render(); };
 $("add").onclick = openForm;
