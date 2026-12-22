@@ -21,6 +21,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 import openpyxl
+from openpyxl.styles import Font
 
 HERE = Path(__file__).resolve().parent
 FULL_NAMES = ["이름", "성명", "성함", "받는사람", "수신인", "name", "fullname", "displayname", "household"]
@@ -29,6 +30,9 @@ LAST_NAMES = ["lastname", "surname", "familyname", "last", "성"]
 HEADER_HINTS = FULL_NAMES + FIRST_NAMES + LAST_NAMES + ["주소", "address", "전화", "phone", "email", "이메일"]
 ADDRESS_HINTS = ["주소", "address", "street", "city", "state", "zip", "postal", "우편번호", "country"]
 NOT_POSTAL = ["email", "이메일", "메일주소"]
+ADDRESS_LIKE = re.compile(
+    r"[가-힣]+(시|도|군|구|읍|면|동|로|길)\s.*\d|\d+\s+\S.*\b(st|street|ave|avenue|rd|road|dr|drive|ln|lane|blvd|way|ct|court|pl|place|cir|circle|pkwy|ter|terrace)\b", re.I)
+NAME_LIKE = re.compile(r"[가-힣]{2,5}|[^\W\d_][^\d@:/]{0,40}\s[^\d@:/]{1,40}")
 STATUS = re.compile(r"\d{4} (받음|보냄)")
 VALUES = {"", "예", "아니오"}
 
@@ -51,6 +55,111 @@ def text(value):
     return str(value).strip()
 
 
+def read_csv(path):
+    raw = path.read_bytes()
+    try:
+        content = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        content = raw.decode("cp949")  # 한글 Windows Excel에서 저장한 CSV
+    return list(csv.reader(io.StringIO(content, newline="")))
+
+
+def find(headers, names):
+    for name in names:
+        for i, header in enumerate(headers):
+            if norm(header) == name:
+                return i
+    return None
+
+
+def name_columns(headers):
+    first, last, full = find(headers, FIRST_NAMES), find(headers, LAST_NAMES), find(headers, FULL_NAMES)
+    if first is not None:
+        return [c for c in (first, last) if c is not None]
+    if full is not None:
+        korean_last = last if last is not None and headers[last].strip() == "성" else None
+        return [c for c in (korean_last, full) if c is not None]
+    return [last if last is not None else 0]
+
+
+def address_columns(headers):
+    return [i for i, h in enumerate(headers) if any(a in norm(h) for a in ADDRESS_HINTS)
+            and not any(n in norm(h) for n in NOT_POSTAL) and i not in name_columns(headers)]
+
+
+# ---------- 다른 모양의 파일에서 이름과 주소 추출 ----------
+def read_sheets(path):
+    path = Path(path)
+    if path.suffix.lower() == ".csv":
+        sheets = {path.stem: read_csv(path)}
+    else:
+        book = openpyxl.load_workbook(path, data_only=True)
+        sheets = {ws.title: ws.iter_rows(min_row=1, min_col=1, values_only=True) for ws in book.worksheets}
+    result = {}
+    for title, rows in sheets.items():
+        rows = [[text(v) for v in r] for r in rows]
+        width = max((len(r) for r in rows), default=0)
+        rows = [r + [""] * (width - len(r)) for r in rows]
+        if any(any(r) for r in rows):
+            result[title] = rows
+    if not result:
+        raise UserError("파일에 내용이 없습니다.")
+    return result
+
+
+def guess(rows):
+    """제목 행(없으면 -1), 이름 열, 주소 열을 추측한다."""
+    def is_header(row):
+        return any(norm(c) in HEADER_HINTS for c in row) or len(address_columns(row)) > 1
+    header = next((i for i, r in enumerate(rows[:15]) if is_header(r)), -1)
+    headers = rows[header] if header >= 0 else [""] * len(rows[0])
+    body = [r for r in rows[header + 1:] if any(r)]
+
+    def best(test, skip):
+        scores = {c: sum(bool(test(r[c])) for r in body) for c in range(len(headers)) if c not in skip}
+        top = max(scores, key=scores.get, default=None)
+        return [top] if top is not None and scores[top] else []
+
+    addresses = address_columns(headers) or best(ADDRESS_LIKE.search, [])
+    known = find(headers, FULL_NAMES + FIRST_NAMES + LAST_NAMES) is not None
+    names = name_columns(headers) if known else best(NAME_LIKE.fullmatch, addresses)
+    if header < 0 and addresses and body:
+        # '배송지'처럼 모르는 제목이라도, 첫 줄만 주소 모양이 아니면 제목 행으로 본다.
+        first = body[0][addresses[0]]
+        if first and not ADDRESS_LIKE.search(first):
+            header = rows.index(body[0])
+    return {"header": header, "names": names, "addresses": [c for c in addresses if c not in names]}
+
+
+def extract(rows, header, names, addresses):
+    result, seen = [], set()
+    for row in rows[header + 1:]:
+        name = " ".join(row[c] for c in names if row[c])
+        parts = [row[c] for c in addresses if row[c]]
+        address = (" " if re.search("[가-힣]", "".join(parts)) else ", ").join(parts)
+        if (name or address) and (name, address) not in seen:
+            seen.add((name, address))
+            result.append([name, address])
+    return result
+
+
+def write_extracted(people, path):
+    book = openpyxl.Workbook()
+    sheet = book.active
+    sheet.title = "주소록"
+    for r, row in enumerate([["이름", "주소"], *people], 1):
+        for c, value in enumerate(row, 1):
+            cell = sheet.cell(r, c)
+            cell.value = value or None
+            if value:
+                cell.data_type = "s"
+            if r == 1:
+                cell.font = Font(bold=True)
+    sheet.column_dimensions["A"].width, sheet.column_dimensions["B"].width = 20, 60
+    sheet.freeze_panes = "A2"
+    book.save(path)
+
+
 class AddressBook:
     def __init__(self, path, year, sheet=None):
         self.path, self.sheet, self.year = Path(path), sheet, year
@@ -63,12 +172,7 @@ class AddressBook:
     def load(self):
         self.mtime = self.path.stat().st_mtime_ns
         if self.path.suffix.lower() == ".csv":
-            raw = self.path.read_bytes()
-            try:
-                content = raw.decode("utf-8-sig")
-            except UnicodeDecodeError:
-                content = raw.decode("cp949")  # 한글 Windows Excel에서 저장한 CSV
-            self.grid = list(csv.reader(io.StringIO(content, newline="")))
+            self.grid = read_csv(self.path)
             shown = self.grid
         else:
             self.wb = openpyxl.load_workbook(self.path)
@@ -86,25 +190,11 @@ class AddressBook:
             raise UserError("제목 행을 찾지 못했습니다. '이름'(또는 Name) 열 제목이 있는지 확인해 주세요.")
         self.headers = list(self.rows[self.header_at])
 
-    def find(self, names):
-        for name in names:
-            for i, header in enumerate(self.headers):
-                if norm(header) == name:
-                    return i
-        return None
-
     def name_columns(self):
-        first, last, full = self.find(FIRST_NAMES), self.find(LAST_NAMES), self.find(FULL_NAMES)
-        if first is not None:
-            return [c for c in (first, last) if c is not None]
-        if full is not None:
-            korean_last = last if last is not None and self.headers[last].strip() == "성" else None
-            return [c for c in (korean_last, full) if c is not None]
-        return [last if last is not None else 0]
+        return name_columns(self.headers)
 
     def address_columns(self):
-        return [i for i, h in enumerate(self.headers) if any(a in norm(h) for a in ADDRESS_HINTS)
-                and not any(n in norm(h) for n in NOT_POSTAL) and i not in self.name_columns()]
+        return address_columns(self.headers)
 
     def describe(self):
         names, addresses = self.name_columns(), self.address_columns()
@@ -116,7 +206,7 @@ class AddressBook:
         return {"fields": fields, "years": years, "columns": self.columns, "people": self.people()}
 
     def people(self):
-        names = self.name_columns()
+        names, addresses = self.name_columns(), self.address_columns()
         status = {i for i, h in enumerate(self.headers) if STATUS.fullmatch(h)}
         result = []
         for i, row in enumerate(self.rows[self.header_at + 1:], self.header_at + 1):
@@ -128,6 +218,8 @@ class AddressBook:
                 "name": " ".join(row[c] for c in names if row[c]) or "(이름 없음)",
                 "details": [[h, row[c]] for c, h in enumerate(self.headers)
                             if h and row[c] and c not in names and c not in status],
+                "missing": [kind for kind, cols in (("name", names), ("address", addresses))
+                            if not any(row[c] for c in cols)],
                 "status": {self.headers[c]: row[c] for c in status},
             })
         return result
@@ -179,6 +271,22 @@ class AddressBook:
                 self.set_cell(row, self.column("주소") if col == -1 else col, value)
             for field, value in answers.items():
                 self.set_cell(row, self.column(self.columns[field]), value)
+
+    def fill(self, row_id, values, answers):
+        """비어 있는 항목만 채운다. 이미 있는 내용은 덮어쓰지 않는다."""
+        values = {int(c): str(v).strip() for c, v in values.items() if str(v).strip()}
+        answers = {f: v for f, v in answers.items() if v}
+        with self.writing():
+            person = next((p for p in self.people() if p["id"] == row_id), None)
+            if person is None:
+                raise UserError("해당 줄을 찾지 못했습니다. 새로고침해 주세요.")
+            empty = {f["col"] for f in self.describe()["fields"] if f["kind"] in person["missing"]}
+            if not set(values) <= empty or any(person["status"].get(self.columns[f]) for f in answers):
+                raise UserError("이미 채워진 항목이 있습니다. 새로고침한 뒤 다시 해 주세요.")
+            for col, value in values.items():
+                self.set_cell(row_id, self.column("주소") if col == -1 else col, value)
+            for field, value in answers.items():
+                self.set_cell(row_id, self.column(self.columns[field]), value)
 
     def extend_formatting(self, row):
         """새 줄에 윗줄 서식을 입히고, Excel 표나 필터 범위도 한 줄 늘린다."""
@@ -249,11 +357,13 @@ def dispatch(book, path, data=None):
             if path == "/export":
                 return {"name": f"{book.year} 카드 발송 명단.csv", "text": book.export()}
             return {"year": book.year, "file": book.path.name, **book.describe()}
-    answers = data["answers"] if path == "/api/add" else {data["field"]: data["value"]}
+    answers = data["answers"] if path in ("/api/add", "/api/fill") else {data["field"]: data["value"]}
     if not set(answers) <= set(book.columns) or not set(answers.values()) <= VALUES:
         raise UserError("잘못된 값입니다.")
     if path == "/api/add":
         book.add(data["values"], answers)
+    elif path == "/api/fill":
+        book.fill(data["id"], data["values"], answers)
     else:
         book.update(data["id"], data["field"], data["value"])
     return True
@@ -305,7 +415,7 @@ def make_handler(book):
         def do_POST(self):
             if not self.local():
                 return
-            if self.path not in ("/api/update", "/api/add") or self.headers.get("Content-Type") != "application/json":
+            if self.path not in ("/api/update", "/api/add", "/api/fill") or self.headers.get("Content-Type") != "application/json":
                 return self.reply(400, {"error": "잘못된 요청입니다."})
             try:
                 data = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))

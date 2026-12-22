@@ -61,6 +61,23 @@ def open_book(name, year):
         book = app.AddressBook("/work/" + name, year)
     return attempt(action)
 
+def scan(name):
+    def action():
+        global sheets
+        sheets = app.read_sheets("/work/" + name)
+        return [{"title": t, "columns": len(r[0]), "rows": r[:15], **app.guess(r)} for t, r in sheets.items()]
+    return attempt(action)
+
+def extracted(options, save_as=None):
+    def action():
+        o = json.loads(options)
+        people = app.extract(sheets[o["title"]], o["header"], o["names"], o["addresses"])
+        if save_as:
+            app.write_extracted(people, "/work/" + save_as)
+        return {"count": len(people), "noName": sum(not n for n, a in people),
+                "noAddress": sum(not a for n, a in people), "sample": people[:8]}
+    return attempt(action)
+
 def call(path, body):
     return attempt(lambda: app.dispatch(book, path, json.loads(body)))
 `);
@@ -226,6 +243,89 @@ $("exportList").onclick = async event => {
   }
 };
 
+// ---------- 이름·주소 추출 ----------
+let source = null; // { name, sheets }
+
+function options() {
+  const checked = kind => [...document.querySelectorAll(`#columns input[data-kind=${kind}]:checked`)].map(i => +i.value);
+  return { title: $("sheet").value, header: +$("headerRow").value, names: checked("names"), addresses: checked("addresses") };
+}
+
+function preview() {
+  const chosen = options();
+  const result = python("extracted", JSON.stringify(chosen));
+  const row = (cells, tag) => {
+    const tr = document.createElement("tr");
+    for (const cell of cells) tr.append(Object.assign(document.createElement(tag), { textContent: cell || "(비어 있음)" }));
+    return tr;
+  };
+  $("preview").replaceChildren(row(["이름", "주소"], "th"), ...result.sample.map(r => row(r, "td")));
+  $("extractNote").textContent = `${result.count}명 추출 · 이름 없음 ${result.noName} · 주소 없음 ${result.noAddress}` +
+    (result.count > result.sample.length ? ` · 처음 ${result.sample.length}명만 미리보기` : "");
+  $("makeBook").disabled = !chosen.names.length || !chosen.addresses.length || !result.count;
+}
+
+function showColumns(useGuess) {
+  const sheet = source.sheets.find(s => s.title === $("sheet").value);
+  if (useGuess) {
+    const rows = [["-1", "제목 행 없음"], ...sheet.rows.map((r, i) => [i, `${i + 1}행: ${r.filter(Boolean).slice(0, 4).join(", ") || "(빈 줄)"}`])];
+    $("headerRow").replaceChildren(...rows.map(([v, t]) => new Option(t, v)));
+    $("headerRow").value = sheet.header;
+  }
+  const kept = useGuess ? sheet : options();
+  const header = +$("headerRow").value;
+  $("columns").replaceChildren(...["names", "addresses"].map(kind => {
+    const box = document.createElement("fieldset");
+    box.append(Object.assign(document.createElement("legend"), { textContent: kind === "names" ? "이름 열" : "주소 열 (여러 개면 합칩니다)" }));
+    for (let c = 0; c < sheet.columns; c++) {
+      const example = sheet.rows.slice(header + 1).map(r => r[c]).find(Boolean);
+      const title = (header >= 0 && sheet.rows[header][c]) || `${c + 1}번째 열`;
+      if (!example && header >= 0 && !sheet.rows[header][c]) continue;
+      const input = Object.assign(document.createElement("input"), { type: "checkbox", value: c, checked: kept[kind].includes(c) });
+      input.dataset.kind = kind;
+      input.onchange = preview;
+      const label = document.createElement("label");
+      label.append(input, example ? `${title} (예: ${example})` : title);
+      box.append(label);
+    }
+    return box;
+  }));
+  preview();
+}
+
+async function startExtract(file) {
+  status("파일을 읽는 중…");
+  await ready;
+  if (!/\.(xlsx|csv)$/i.test(file.name)) throw new Error(".xlsx 또는 .csv 파일만 쓸 수 있습니다. Excel에서 .xlsx로 다시 저장해 주세요.");
+  py.FS.writeFile("/work/" + file.name, new Uint8Array(await file.arrayBuffer()));
+  source = { name: file.name, sheets: python("scan", file.name) };
+  $("sheet").replaceChildren(...source.sheets.map(s => new Option(s.title, s.title)));
+  $("sheet").value = (source.sheets.find(s => s.names.length && s.addresses.length) || source.sheets[0]).title;
+  $("extract").hidden = false;
+  showColumns(true);
+  status("");
+}
+
+$("sheet").onchange = () => showColumns(true);
+$("headerRow").onchange = () => showColumns(false);
+$("extractBook").onclick = () => $("extractInput").click();
+$("extractInput").onchange = attempt(async () => {
+  const file = $("extractInput").files[0];
+  $("extractInput").value = "";
+  if (file) await startExtract(file);
+});
+$("makeBook").onclick = attempt(async () => {
+  const last = await recall().catch(() => null);
+  if (last?.dirty && !confirm(`내려받지 않은 '${last.name}'의 변경 내용이 이 브라우저에 있습니다. 새 주소록으로 바꿀까요?`)) return;
+  const name = source.name.replace(/\.[^.]+$/, "") + "-이름주소.xlsx";
+  python("extracted", JSON.stringify(options()), name);
+  await openFile(new File([py.FS.readFile("/work/" + name)], name), null);
+  book.dirty = true; // 아직 이 브라우저에만 있는 새 파일이다.
+  await remember(book);
+  showControls();
+  window.startFill(); // 파일에 없던 항목을 바로 물어본다.
+});
+
 const saved = await recall().catch(() => null);
 if (saved) {
   $("resume").hidden = false;
@@ -238,5 +338,5 @@ if (saved) {
   });
 }
 status("프로그램을 준비하는 중… (처음에는 조금 걸립니다)");
-$("openBook").disabled = false;
+$("openBook").disabled = $("extractBook").disabled = false;
 ready.then(() => status(""), error => status("프로그램을 불러오지 못했습니다. 새로고침해 주세요. (" + error.message + ")"));
