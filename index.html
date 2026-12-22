@@ -109,6 +109,8 @@
       <option value="todo">미정만</option>
       <option value="yes">보낼 사람</option>
       <option value="no">안 보낼 사람</option>
+      <option value="waiting">아직 안 보낸 사람</option>
+      <option value="done">발송 완료</option>
     </select>
     <select id="owner" aria-label="누구 컨택">
       <option value="all">모든 컨택</option>
@@ -257,8 +259,10 @@ const formData = root => ({
 
 // ---------- 빠진 항목 채우기 ----------
 const questions = () => [["owner", "누구 컨택인가요?"], ["received", `${state.year - 1}년에 카드를 받았나요?`],
-  ["sent", `${state.year - 1}년에 카드를 보냈나요?`], ["send", `${state.year}년에 보낼까요?`]];
-const incomplete = p => p.missing.length > 0 || questions().some(([field]) => !answer(p, field));
+  ["sent", `${state.year - 1}년에 카드를 보냈나요?`], ["send", `${state.year}년에 보낼까요?`], ["done", `${state.year}년 카드를 실제로 보냈나요?`]];
+// 실제 발송은 나중에 하는 일이라 빠진 항목으로 묻지 않는다.
+const askable = () => questions().filter(([field]) => field !== "done");
+const incomplete = p => p.missing.length > 0 || askable().some(([field]) => !answer(p, field));
 let skipped = new Set(), filling = null;
 
 function startFill() {
@@ -274,7 +278,7 @@ function nextFill() {
   $("fillInfo").textContent = [`남은 사람 ${waiting.length}명`, ...filling.details.map(d => `${d[0]}: ${d[1]}`)].join(" · ");
   $("fillFields").replaceChildren(
     ...state.fields.filter(f => filling.missing.includes(f.kind)).map(fieldInput),
-    ...questions().filter(([field]) => !answer(filling, field)).map(([field, label]) => fieldChoice(field, label, false)));
+    ...askable().filter(([field]) => !answer(filling, field)).map(([field, label]) => fieldChoice(field, label, false)));
   $("fillError").textContent = "";
   if (!$("fillDialog").open) $("fillDialog").showModal();
   $("fillFields").querySelector("input, select").focus();
@@ -307,7 +311,7 @@ function openForm(person = null) {
   const of = kind => state.fields.filter(f => f.kind === kind).map(fieldInput);
   const others = of("other");
   $("fields").replaceChildren(...of("name"), ...of("address"),
-    ...(person ? [] : questions().map(([field, label]) => fieldChoice(field, label, field !== "send"))),
+    ...(person ? [] : questions().map(([field, label]) => fieldChoice(field, label, !["send", "done"].includes(field)))),
     ...(others.length ? [el("details", {}, el("summary", { textContent: "기타 항목 (선택)" }), ...others)] : []));
   if (person) for (const box of $("fields").querySelectorAll("input")) box.value = person.values[box.dataset.col] || "";
   $("formError").textContent = "";
@@ -349,7 +353,7 @@ async function submitForm(event) {
 
 function summary() {
   const count = v => state.people.filter(p => answer(p, "send") === v).length;
-  $("summary").textContent = `${state.file} · 전체 ${state.people.length}명 · 보냄 ${count("예")} · 안 보냄 ${count("아니오")} · 미정 ${count("")}`;
+  $("summary").textContent = `${state.file} · 전체 ${state.people.length}명 · 보낼 사람 ${count("예")} · 안 보낼 사람 ${count("아니오")} · 미정 ${count("")} · 발송 완료 ${state.people.filter(p => answer(p, "done") === "예").length}`;
   const missing = state.people.filter(incomplete).length;
   $("fill").hidden = !missing;
   $("fill").textContent = `빠진 항목 채우기 (${missing}명)`;
@@ -357,10 +361,17 @@ function summary() {
 
 function render() {
   const query = $("search").value.trim().toLowerCase();
-  const wanted = { todo: "", yes: "예", no: "아니오" }[$("filter").value];
+  const matches = {
+    all: () => true,
+    todo: p => !answer(p, "send"),
+    yes: p => answer(p, "send") === "예",
+    no: p => answer(p, "send") === "아니오",
+    waiting: p => answer(p, "send") === "예" && answer(p, "done") !== "예",
+    done: p => answer(p, "done") === "예",
+  }[$("filter").value];
   const owner = $("owner").value;
   const shown = state.people.filter(p =>
-    (wanted === undefined || answer(p, "send") === wanted) &&
+    matches(p) &&
     (owner === "all" || answer(p, "owner") === owner) &&
     (p.name + " " + p.details.map(d => d[1]).join(" ")).toLowerCase().includes(query));
   $("list").replaceChildren(...($("view").value === "table" && shown.length ? [table(shown)] : shown.map(card)));

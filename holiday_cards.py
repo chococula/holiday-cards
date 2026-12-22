@@ -33,7 +33,7 @@ NOT_POSTAL = ["email", "이메일", "메일주소"]
 ADDRESS_LIKE = re.compile(
     r"[가-힣]+(시|도|군|구|읍|면|동|로|길)\s.*\d|\d+\s+\S.*\b(st|street|ave|avenue|rd|road|dr|drive|ln|lane|blvd|way|ct|court|pl|place|cir|circle|pkwy|ter|terrace)\b", re.I)
 NAME_LIKE = re.compile(r"[가-힣]{2,5}|[^\W\d_][^\d@:/]{0,40}\s[^\d@:/]{1,40}")
-STATUS = re.compile(r"\d{4} (받음|보냄)")
+STATUS = re.compile(r"\d{4} (받음|보낼 예정|보냄)")
 OWNER = "누구 컨택"
 ROW_NUMBERS = {"번호", "순번", "no", "#"}
 VALUES = {"", "예", "아니오"}
@@ -182,7 +182,8 @@ def write_table(rows, path):
 class AddressBook:
     def __init__(self, path, year, sheet=None):
         self.path, self.sheet, self.year = Path(path), sheet, year
-        self.columns = {"owner": OWNER, "received": f"{year - 1} 받음", "sent": f"{year - 1} 보냄", "send": f"{year} 보냄"}
+        self.columns = {"owner": OWNER, "received": f"{year - 1} 받음", "sent": f"{year - 1} 보냄", "send": f"{year} 보낼 예정",
+                        "done": f"{year} 보냄"}
         self.lock = threading.Lock()
         self.backed_up = False
         self.load()

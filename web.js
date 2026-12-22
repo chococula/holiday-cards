@@ -8,7 +8,19 @@ const OWNER = "누구 컨택";
 const now = new Date();
 // 1~2월은 아직 지난 연말 시즌으로 본다.
 const YEAR = now.getFullYear() - (now.getMonth() < 2 ? 1 : 0);
-const COLUMNS = { owner: OWNER, received: `${YEAR - 1} 받음`, sent: `${YEAR - 1} 보냄`, send: `${YEAR} 보냄` };
+const COLUMNS = { owner: OWNER, received: `${YEAR - 1} 받음`, sent: `${YEAR - 1} 보냄`, send: `${YEAR} 보낼 예정`, done: `${YEAR} 보냄` };
+const VERSION = 2;
+
+// 처음에는 '2026 보냄' 하나에 보낼 계획을 적었다(v가 없는 기록). 그 값은 '보낼 예정'으로 읽는다.
+const OLD_PLAN = "2026 보냄", NEW_PLAN = "2026 보낼 예정";
+function upgrade(data) {
+  const record = { name: "", address: "", order: 0, ...data, status: { ...data.status }, other: { ...data.other } };
+  if (!(data.v >= VERSION) && OLD_PLAN in record.status) {
+    record.status[NEW_PLAN] ||= record.status[OLD_PLAN];
+    delete record.status[OLD_PLAN];
+  }
+  return { ...record, v: VERSION };
+}
 const CHOICES = field => field === "owner" ? ["", "공통", "Wife", "Husband"] : ["", "예", "아니오"];
 
 let records = []; // DB의 현재 내용: { id, name, address, status, other, order }
@@ -17,7 +29,7 @@ let stop = null, first = true;
 // ---------- DB → 화면 ----------
 function view() {
   const labels = [...new Set(records.flatMap(r => Object.keys(r.other)))];
-  const years = new Set([COLUMNS.received, COLUMNS.sent, COLUMNS.send]);
+  const years = new Set([COLUMNS.received, COLUMNS.sent, COLUMNS.send, COLUMNS.done]);
   for (const r of records) for (const key of Object.keys(r.status)) if (key !== OWNER) years.add(key);
   return {
     year: YEAR, file: "온라인 명단", columns: COLUMNS, years: [...years].sort(),
@@ -41,7 +53,7 @@ function connect(user) {
   stop = onSnapshot(people, { includeMetadataChanges: true }, snapshot => {
     // 아직 서버와 연결되지 않은 빈 결과를 '명단 없음'으로 착각하지 않는다.
     if (first && snapshot.metadata.fromCache) return;
-    records = snapshot.docs.map(d => ({ name: "", address: "", status: {}, other: {}, order: 0, ...d.data(), id: d.id }))
+    records = snapshot.docs.map(d => ({ ...upgrade(d.data()), id: d.id }))
       .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
     window.receive(view());
     if (first) {
@@ -87,8 +99,11 @@ async function change(id, plan) {
   await runTransaction(db, async tx => {
     const current = await tx.get(ref);
     if (!current.exists()) throw new Error("다른 기기에서 삭제된 사람입니다.");
-    const updates = plan({ status: {}, other: {}, ...current.data() });
-    if (updates.length) tx.update(ref, ...updates.flat());
+    const record = upgrade(current.data());
+    const updates = plan(record);
+    if (!updates.length) return;
+    if (!(current.data().v >= VERSION)) tx.update(ref, { v: VERSION, status: record.status });
+    tx.update(ref, ...updates.flat());
   });
 }
 
@@ -116,7 +131,7 @@ const actions = {
     if (!answers.owner || !answers.received || !answers.sent) throw new Error("누구 컨택인지, 작년에 받았는지와 보냈는지를 선택해 주세요.");
     if (!navigator.onLine) throw new Error(explain({ code: "unavailable" }));
     await setDoc(doc(people), {
-      name, address, order: Date.now(),
+      name, address, order: Date.now(), v: VERSION,
       status: Object.fromEntries(Object.entries(answers).filter(([, v]) => v).map(([f, v]) => [COLUMNS[f], v])),
       other: Object.fromEntries(Object.entries(rest).filter(([, v]) => v).map(([k, v]) => [k.slice(6), v])),
     });
@@ -261,7 +276,9 @@ const keyOf = p => JSON.stringify([p.name, p.address].map(v => v.replace(/\s/g, 
 
 function preview() {
   const chosen = options();
-  const found = python("extract", JSON.stringify(chosen));
+  // '보낼 예정' 열이 없는 예전 파일의 '2026 보냄'은 계획으로 읽는다.
+  const isNew = sheets.find(s => s.title === chosen.title).rows[chosen.header]?.includes(NEW_PLAN);
+  const found = python("extract", JSON.stringify(chosen)).map(p => upgrade({ ...p, v: isNew ? VERSION : 1 }));
   const existing = new Set(records.map(keyOf));
   const fresh = found.filter(p => !existing.has(keyOf(p)));
   const row = (cells, tag) => {
