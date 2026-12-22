@@ -19,6 +19,7 @@
   input, select, button, .export { font:inherit; color:inherit; background:var(--card); border:1px solid var(--line); border-radius:8px; padding:8px 12px; min-height:42px; }
   input { flex:1 1 180px; min-width:0; }
   .export { text-decoration:none; }
+  #notice { background:var(--yes); color:#fff; padding:10px 14px; border-radius:8px; margin-bottom:12px; }
   #error { background:var(--no); color:#fff; padding:10px 14px; border-radius:8px; margin-bottom:12px; }
   .person { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px; margin-bottom:10px; display:flex; flex-wrap:wrap; gap:12px 24px; justify-content:space-between; }
   .info { flex:1 1 260px; min-width:0; }
@@ -96,10 +97,9 @@
     <div class="sub" id="loginStatus" role="status">연결하는 중…</div>
   </section>
   <section id="start" class="panel" hidden>
-    <p>아직 DB가 비어 있습니다. Excel 주소록(.xlsx 또는 .csv)을 한 번만 가져오면 됩니다. 저장되면 이 안내는 사라지고 원본 파일도 보관하지 않습니다.</p>
+    <p>아직 DB가 비어 있습니다. Excel 주소록(.xlsx 또는 .csv)을 한 번만 가져오면 됩니다. 파일을 고르면 바로 서버에 저장되고, 이 안내는 사라지며 원본 파일도 보관하지 않습니다.</p>
     <button id="chooseFile" class="primary" type="button">파일 고르기</button>
     <button id="resume" type="button" hidden></button>
-    <button id="closeImport" type="button">닫기</button>
     <input id="fileInput" type="file" accept=".xlsx,.csv" hidden>
     <div class="sub" id="startStatus" role="status"></div>
     <div id="extract" hidden>
@@ -147,6 +147,7 @@
     <button id="fill" type="button" hidden></button>
     <a class="export" id="exportList" href="/export">발송 명단 저장</a>
   </div>
+  <div id="notice" role="status" hidden></div>
   <div id="error" role="alert" hidden></div>
   <div id="list"></div>
   </div>
@@ -236,6 +237,19 @@ function showError(message) {
   $("error").textContent = message || "";
   $("error").hidden = !message;
 }
+
+function showNotice(message) {
+  $("notice").textContent = message;
+  $("notice").hidden = false;
+}
+
+// 프로그램이 멈추면 빈 화면 대신 이유를 보여준다.
+function showCrash(message) {
+  $("loginStatus").textContent = `화면을 불러오지 못했습니다. 새로고침해 주세요. (${message})`;
+  showError(`문제가 생겼습니다. 새로고침해 주세요. (${message})`);
+}
+addEventListener("error", event => showCrash(event.message || "파일을 불러오지 못함"), true);
+addEventListener("unhandledrejection", event => showCrash(event.reason?.message || event.reason));
 
 function el(tag, props = {}, ...children) {
   const node = Object.assign(document.createElement(tag), props);
@@ -451,7 +465,9 @@ function render() {
     (owner === "all" || answer(p, "owner") === owner) &&
     (p.name + " " + p.details.map(d => d[1]).join(" ")).toLowerCase().includes(query));
   $("list").replaceChildren(...(listView && shown.length ? [table(shown)] : shown.map(card)));
-  if (!shown.length) $("list").append(el("p", { className: "sub", textContent: "해당하는 사람이 없습니다." }));
+  if (!shown.length) $("list").append(el("p", { textContent: isWeb && !state.all?.length
+    ? "온라인 DB에 저장된 사람이 아직 없습니다. 위에서 Excel 주소록을 올리거나 '새 사람 추가'를 눌러 주세요."
+    : "조건에 맞는 사람이 없습니다. 검색어나 필터를 바꿔 보세요." }));
   summary();
 }
 
@@ -472,7 +488,7 @@ async function save(person, field, value) {
 // DB 내용이 바뀔 때마다(다른 기기에서 바꾼 것도) 불린다.
 function receive(data) {
   const shown = new Map(state.people.filter(p => p.node?.isConnected).map(p => [p.id, p.node]));
-  const sameList = !listView && state.people.length === data.people.length &&
+  const sameList = !listView && data.people.length > 0 && state.people.length === data.people.length &&
     data.people.every((p, i) => p.id === state.people[i].id);
   state = data;
   if (!listView && typeof yearMode === "string") yearMode = state.year;
@@ -545,7 +561,7 @@ $("cancel").onclick = () => $("dialog").close();
 $("form").onsubmit = submitForm;
 if (isWeb) {
   $("login").hidden = false;
-  document.head.append(el("script", { type: "module", src: "web.js" }));
+  document.head.append(el("script", { type: "module", src: `web.js?v=${Date.now()}` }));
 } else {
   $("year").hidden = true;
   $("app").hidden = false;

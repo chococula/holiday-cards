@@ -151,13 +151,12 @@ async function connect(user) {
     records = data[year] || [];
     window.receive(view());
     const empty = !Object.values(data).some(list => list.length);
-    if (!empty && !importing) $("start").hidden = true; // DB에 명단이 있으면 Excel은 더 이상 쓰지 않는다.
+    if (!importing) $("start").hidden = !empty; // DB에 명단이 있으면 Excel은 더 이상 쓰지 않는다.
     if (!first) return;
     first = false;
     $("login").hidden = true;
     $("app").hidden = $("webControls").hidden = false;
-    if (empty) $("start").hidden = false;
-    else dropSaved();
+    if (!empty) dropSaved();
     ensureDaily().catch(() => {}); // 실패하면 다음 저장 때 다시 시도한다.
   };
   const listened = new Set();
@@ -494,7 +493,7 @@ function loadPython() {
   return loading ??= (async () => {
     const { loadPyodide } = await import("./vendor/pyodide.mjs");
     const get = async path => {
-      const response = await fetch(path);
+      const response = await fetch(path, { cache: "no-cache" });
       if (!response.ok) throw new Error(`${path} (${response.status})`);
       return response.arrayBuffer();
     };
@@ -652,6 +651,10 @@ async function readFile(file) {
   $("extract").hidden = false;
   showColumns(true);
   status("");
+  // 이름과 주소 열을 확실히 찾았으면 바로 저장한다. 애매할 때만 열을 고르게 한다.
+  const clear = sheets.filter(s => s.header >= 0 && s.names.length && s.addresses.length);
+  if (clear.length === 1 && !$("importPeople").disabled) return savePeople();
+  status("이름 열과 주소 열을 확인한 뒤 맨 아래 '명단에 저장'을 눌러 주세요. 아직 저장되지 않았습니다.");
 }
 
 $("sheet").onchange = guard(status, async () => showColumns(true));
@@ -670,8 +673,7 @@ function dropSource() {
   $("preview").replaceChildren();
   $("columns").replaceChildren();
 }
-$("closeImport").onclick = () => { $("start").hidden = true; dropSource(); };
-$("importPeople").onclick = guard(status, async () => {
+async function savePeople() {
   const fresh = preview();
   if (!navigator.onLine) throw new Error(explain({ code: "unavailable" }));
   $("importPeople").disabled = importing = true;
@@ -698,8 +700,10 @@ $("importPeople").onclick = guard(status, async () => {
   dropSaved();
   // 가져온 내용은 이미 저장됐다. 버전 저장만 실패하면 알리고 계속한다.
   await saveVersion("", { note: `Excel에서 ${fresh.length}명 가져옴`, auto: true }).catch(error => window.showError("날짜별 버전을 저장하지 못했습니다: " + explain(error)));
+  window.showNotice(`${fresh.length}명을 온라인 DB에 저장했습니다.`);
   window.startFill(); // 파일에 없던 항목을 바로 물어본다.
-});
+}
+$("importPeople").onclick = guard(status, savePeople);
 
 // DB 연결 전에 이 브라우저에 보관하던 주소록. 명단이 비어 있을 때만 가져오기를 권하고, DB에 저장되면 지운다.
 function dropSaved() {
@@ -707,6 +711,7 @@ function dropSaved() {
   indexedDB.deleteDatabase("holiday-cards");
 }
 const saved = await new Promise(resolve => {
+  setTimeout(resolve, 1500, null); // 예전 탭이 저장소를 붙잡고 있어도 로그인은 막히지 않게 한다.
   const open = indexedDB.open("holiday-cards", 1);
   open.onupgradeneeded = () => open.result.createObjectStore("book");
   open.onerror = () => resolve(null);
