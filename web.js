@@ -226,6 +226,26 @@ const actions = {
       return items;
     });
   },
+  // 여러 사람의 미정 항목을 한 번에 채운다. 이미 답이 있는 사람은 그대로 둔다.
+  "/api/bulk": async ({ year: y, field, value, ids }) => {
+    checkAnswers({ [field]: value });
+    const key = columnsFor(y)[field];
+    await saveVersion("", { note: `미정 한꺼번에 바꾸기 전 (${y}년 ${labelOf(key)})`, auto: true });
+    let count = 0;
+    for (let i = 0; i < ids.length; i += 200) {
+      count += await runTransaction(db, async tx => {
+        const found = await Promise.all(ids.slice(i, i + 200).map(id => tx.get(doc(peopleOf(y), id))));
+        const blank = found.filter(d => d.exists() && !upgrade(d.data()).status[key]);
+        for (const d of blank) {
+          const record = upgrade(d.data());
+          tx.update(d.ref, { v: VERSION, status: { ...record.status, [key]: value } });
+          tx.set(doc(history), entry("edit", d.id, record.name, { year: y, changes: [{ label: labelOf(key), from: "", to: value }] }));
+        }
+        return blank.length;
+      });
+    }
+    return count;
+  },
   "/api/add": async ({ year: y, values, answers }) => {
     checkAnswers(answers);
     const { name, address, ...rest } = trimmed(values);

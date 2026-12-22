@@ -66,6 +66,8 @@
   .wide { width:min(1000px, calc(100vw - 32px)); }
   #publishForm { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px; }
   #publishForm input { background:var(--bg); }
+  .cell { min-height:34px; padding:4px 6px; font-size:14px; }
+  .cell.none { color:var(--sub); border-style:dashed; } .cell.yes { color:var(--good); font-weight:600; } .cell.no { color:var(--bad); }
   .entry { border-top:1px solid var(--line); padding:10px 0; font-size:14px; overflow-wrap:anywhere; }
   .actions { flex-wrap:wrap; }
   .danger { color:var(--bad); margin-right:auto; }
@@ -129,7 +131,8 @@
     <select id="year" aria-label="연도"></select>
     <select id="filter" aria-label="보기">
       <option value="all">전체</option>
-      <option value="todo">미정만</option>
+      <option value="todo">보낼지 미정</option>
+      <option value="missing">미정 항목 있는 사람</option>
       <option value="yes">보낼 사람</option>
       <option value="no">안 보낼 사람</option>
       <option value="waiting">아직 안 보낸 사람</option>
@@ -145,6 +148,7 @@
     </select>
     <button id="add" class="primary" type="button">새 사람 추가</button>
     <button id="fill" type="button" hidden></button>
+    <button id="bulk" type="button" hidden>미정 한꺼번에 바꾸기</button>
     <a class="export" id="exportList" href="/export">발송 명단 저장</a>
   </div>
   <div id="notice" role="status" hidden></div>
@@ -180,6 +184,19 @@
   </div>
   <div class="sub" id="versionStatus" role="status"></div>
   <div class="actions"><button type="button" id="closeVersions">닫기</button></div>
+</dialog>
+<dialog id="bulkDialog" aria-labelledby="bulkTitle">
+  <form id="bulkForm">
+    <h2 id="bulkTitle">미정 한꺼번에 바꾸기</h2>
+    <label>항목<select id="bulkField"></select></label>
+    <label>바꿀 값<select id="bulkValue" required></select></label>
+    <p class="sub" id="bulkInfo" aria-live="polite"></p>
+    <div id="bulkError" role="status"></div>
+    <div class="actions">
+      <button type="button" id="bulkClose">취소</button>
+      <button type="submit" id="bulkSave" class="primary">바꾸기</button>
+    </div>
+  </form>
 </dialog>
 <dialog id="fillDialog" aria-labelledby="fillTitle">
   <form id="fillForm">
@@ -300,6 +317,18 @@ function table(people) {
     .filter(label => people.some(p => p.details.some(d => d[0] === label)));
   const detail = (p, label) => (p.details.find(d => d[0] === label) || ["", ""])[1];
   const mark = value => el("td", { textContent: value || "미정", className: { "예": "yes", "아니오": "no" }[value] || "none" });
+  // 명단에서 바로 바꿀 수 있는 칸
+  const pick = (p, field, name) => {
+    const value = answer(p, field);
+    const select = el("select", { className: `cell ${{ "": "none", "아니오": "no" }[value] ?? (field === "owner" ? "" : "yes")}` },
+      ...["", ...choices(field)].map(v => new Option(v || "미정", v)));
+    select.value = value;
+    select.dataset.cell = `${p.year}/${p.id}/${field}`;
+    select.setAttribute("aria-label", `${p.name}, ${p.year}년 ${name}`);
+    select.onchange = () => save(p, field, select.value);
+    return el("td", {}, select);
+  };
+  const FIELDS = { "받음": "receivedNow", "보낼 예정": "send", "보냄": "done" };
   const columns = isWeb ? YEARLY : state.years;
   const head = ["번호", "이름", ...(isWeb ? ["연도"] : []), "Owner", "주소", ...columns, ...(isWeb ? ["Follow up"] : []), ...labels];
   const numbers = {};
@@ -307,10 +336,10 @@ function table(people) {
     el("td", { textContent: numbers[p.year] = (numbers[p.year] || 0) + 1, className: "number" }),
     el("td", {}, isWeb ? el("button", { textContent: p.name, className: "link", type: "button", title: "수정", onclick: () => openForm(p) }) : p.name),
     ...(isWeb ? [el("td", { textContent: p.year })] : []),
-    el("td", { textContent: answer(p, "owner") || "미정", className: answer(p, "owner") ? "" : "none" }),
+    isWeb ? pick(p, "owner", "Owner") : el("td", { textContent: answer(p, "owner") || "미정", className: answer(p, "owner") ? "" : "none" }),
     el("td", { textContent: detail(p, "주소"), className: "address" }),
-    ...columns.map(key => mark(p.status[isWeb ? `${p.year} ${key}` : key])),
-    ...(isWeb ? [mark(answer(p, "followup"))] : []),
+    ...columns.map(key => isWeb ? pick(p, FIELDS[key], key) : mark(p.status[key])),
+    ...(isWeb ? [pick(p, "followup", "Follow up")] : []),
     ...labels.map(label => el("td", { textContent: detail(p, label), className: label === "Follow up 내용" ? "address" : "" }))));
   return el("div", { className: "scroll" }, el("table", {},
     el("thead", {}, el("tr", {}, ...head.map(t => el("th", { textContent: t, scope: "col" })))), el("tbody", {}, ...rows)));
@@ -443,9 +472,11 @@ function summary() {
   $("summary").textContent = `${state.file} · 전체 ${state.people.length}명 · 보낼 사람 ${count("예")} · 안 보낼 사람 ${count("아니오")} · 미정 ${count("")} · 발송 완료 ${state.people.filter(p => answer(p, "done") === "예").length} · Follow up ${state.people.filter(p => answer(p, "followup") === "예").length}`;
   const missing = state.people.filter(incomplete).length;
   $("fill").hidden = !missing;
+  $("bulk").hidden = !isWeb || !state.people.length;
   $("fill").textContent = `빠진 항목 채우기 (${missing}명)`;
 }
 
+let visible = []; // 지금 화면에 보이는 사람
 let listView = location.hash !== "#cards";
 
 function render() {
@@ -456,6 +487,7 @@ function render() {
   const matches = {
     all: () => true,
     todo: p => !answer(p, "send"),
+    missing: incomplete,
     yes: p => answer(p, "send") === "예",
     no: p => answer(p, "send") === "아니오",
     waiting: p => answer(p, "send") === "예" && answer(p, "done") !== "예",
@@ -463,7 +495,8 @@ function render() {
     followup: p => answer(p, "followup") === "예",
   }[$("filter").value];
   const owner = $("owner").value;
-  const shown = (isWeb && listView && yearMode === "all" ? state.all : state.people).filter(p =>
+  const focused = document.activeElement?.dataset?.cell;
+  const shown = visible = (isWeb && listView && yearMode === "all" ? state.all : state.people).filter(p =>
     matches(p) &&
     (owner === "all" || answer(p, "owner") === owner) &&
     (p.name + " " + p.details.map(d => d[1]).join(" ")).toLowerCase().includes(query));
@@ -471,6 +504,7 @@ function render() {
   if (!shown.length) $("list").append(el("p", { textContent: isWeb && !state.all?.length
     ? "온라인 DB에 저장된 사람이 아직 없습니다. 위에서 Excel 주소록을 올리거나 '새 사람 추가'를 눌러 주세요."
     : "조건에 맞는 사람이 없습니다. 검색어나 필터를 바꿔 보세요." }));
+  if (focused) [...$("list").querySelectorAll(".cell")].find(c => c.dataset.cell === focused)?.focus();
   summary();
 }
 
@@ -484,7 +518,42 @@ async function save(person, field, value) {
     person.node.replaceWith(card(person));
     summary();
   } catch (error) {
+    if (listView) render(); // 저장되지 않은 값을 화면에 남기지 않는다.
     showError(error.message);
+  }
+}
+
+// ---------- 미정 한꺼번에 바꾸기 ----------
+const bulkTargets = () => visible.filter(p => p.year === state.year && !answer(p, $("bulkField").value));
+
+function showBulk() {
+  const field = $("bulkField").value, count = bulkTargets().length;
+  // 값은 매번 새로 고르게 한다. 여러 명이 한 번에 바뀌기 때문이다.
+  $("bulkValue").replaceChildren(new Option("선택해 주세요", ""), ...choices(field).map(v => new Option(v, v)));
+  $("bulkInfo").textContent = `${state.year}년 DB에서 지금 보이는 사람 중 이 항목이 미정인 사람: ${count}명. 이미 답이 있는 사람은 바뀌지 않습니다.`;
+  $("bulkSave").disabled = !count;
+}
+
+function openBulk() {
+  $("bulkField").replaceChildren(...questions().map(([field, label]) => new Option(label, field)));
+  $("bulkField").value = "send";
+  $("bulkError").textContent = "";
+  showBulk();
+  $("bulkDialog").showModal();
+}
+
+async function submitBulk(event) {
+  event.preventDefault();
+  const field = $("bulkField").value, value = $("bulkValue").value, ids = bulkTargets().map(p => p.id);
+  $("bulkSave").disabled = true;
+  $("bulkError").textContent = "저장하는 중…";
+  try {
+    const count = await api("/api/bulk", { year: state.year, field, value, ids });
+    $("bulkDialog").close();
+    showNotice(`${count}명의 미정 항목을 '${value}'(으)로 바꿨습니다. 되돌리려면 '확정 · 날짜별 버전'에서 바꾸기 전 버전을 고르세요.`);
+  } catch (error) {
+    $("bulkError").textContent = error.message;
+    $("bulkSave").disabled = false;
   }
 }
 
@@ -557,6 +626,10 @@ $("add").onclick = () => openForm();
 $("remove").onclick = removePerson;
 $("personHistory").onclick = () => openHistory(editing);
 $("fill").onclick = startFill;
+$("bulk").onclick = openBulk;
+$("bulkField").onchange = showBulk;
+$("bulkForm").onsubmit = submitBulk;
+$("bulkClose").onclick = () => $("bulkDialog").close();
 $("fillForm").onsubmit = submitFill;
 $("fillSkip").onclick = () => { skipped.add(filling.id); nextFill(); };
 $("fillClose").onclick = () => $("fillDialog").close();
