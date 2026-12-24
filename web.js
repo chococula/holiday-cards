@@ -88,6 +88,31 @@ window.changeYear = y => {
   window.receive(view());
 };
 
+// 지난해에 카드를 받은 사람은 올해 보낼 예정을 "예"로 채운다. 이미 정해 둔 답은 바꾸지 않는다.
+const withPlan = (status, y) => status[`${y - 1} 받음`] === "예" && !status[`${y} 보낼 예정`]
+  ? { ...status, [`${y} 보낼 예정`]: "예" } : status;
+
+// 해 y의 받음/보냄을 고치면 다음 해 DB의 "작년" 기록도 맞춘다. 다음 해 DB에서 따로 고친 답은 그대로 둔다.
+function carryOver(before, after, next, y) {
+  const status = { ...next };
+  for (const key of [`${y} 받음`, `${y} 보냄`])
+    if ((before[key] || "") !== (after[key] || "") && (status[key] || "") === (before[key] || "")) status[key] = after[key] || "";
+  return status[`${y} 받음`] === (next[`${y} 받음`] || "") ? status : withPlan(status, y + 1);
+}
+
+// 상태가 바뀐 항목을 변경 기록 형식으로 만든다.
+const statusChanges = (before, after) => Object.keys(after).filter(k => (before[k] || "") !== (after[k] || ""))
+  .map(k => ({ label: labelOf(k), from: before[k] || "", to: after[k] || "" }));
+
+function writeNext(tx, found, before, after, y) {
+  if (!found?.exists()) return;
+  const next = upgrade(found.data()), status = carryOver(before, after, next.status, y);
+  const changes = statusChanges(next.status, status);
+  if (!changes.length) return;
+  tx.update(found.ref, { v: VERSION, status });
+  tx.set(doc(history), entry("edit", found.id, next.name, { year: y + 1, changes }));
+}
+
 // 올해 DB가 없으면 만든다: 예전 명단을 나누어 옮기거나, 가장 최근 연도의 DB를 이어받는다.
 async function prepare() {
   const existing = (await getDocsFromServer(yearDocs)).docs.map(d => +d.id);
@@ -95,7 +120,7 @@ async function prepare() {
   const before = Math.max(0, ...existing.filter(y => y < YEAR));
   const source = toRecords(await getDocsFromServer(before ? peopleOf(before) : oldPeople));
   const created = before
-    ? { [YEAR]: source.map(r => ({ ...r, status: pickStatus(r.status, k => !k || k === YEAR - 1) })) }
+    ? { [YEAR]: source.map(r => ({ ...r, status: withPlan(pickStatus(r.status, k => !k || k === YEAR - 1), YEAR) })) }
     : split(source);
   await runTransaction(db, async tx => {
     if ((await tx.get(doc(yearDocs, String(YEAR)))).exists()) return; // 다른 기기가 먼저 만들었다.
@@ -242,6 +267,11 @@ async function change(y, id, plan, move = moveAddress) {
     const read = ([group, key]) => (group ? record[group][key] : record[key]) || "";
     const items = plan(record, read).filter(item => read(item) !== item[2]);
     if (!items.length) return;
+    const answers = { ...record.status, ...Object.fromEntries(items.filter(i => i[0] === "status").map(i => [i[1], i[2]])) };
+    const sending = `${y} 보낼 예정`;
+    if (items.some(i => i[1] === `${y - 1} 받음`) && !items.some(i => i[1] === sending) && withPlan(answers, y) !== answers)
+      items.push(["status", sending, "예"]);
+    const next = data[y + 1] && items.some(i => i[0] === "status") ? await tx.get(doc(peopleOf(y + 1), id)) : null;
     if (!(current.data().v >= VERSION)) tx.update(ref, { v: VERSION, status: record.status });
     tx.update(ref, ...items.flatMap(([group, key, value]) => [group ? new FieldPath(group, key) : new FieldPath(key), value]));
     // 주소가 실제로 바뀐 날만 기록한다.
@@ -251,6 +281,7 @@ async function change(y, id, plan, move = moveAddress) {
       year: y,
       changes: items.map(item => ({ label: item[0] ? labelOf(item[1]) : LABELS[item[1]], from: read(item), to: item[2] })),
     }));
+    writeNext(tx, next, record.status, answers, y);
   });
 }
 
@@ -281,10 +312,13 @@ const actions = {
       count += await runTransaction(db, async tx => {
         const found = await Promise.all(ids.slice(i, i + 200).map(id => tx.get(doc(peopleOf(y), id))));
         const blank = found.filter(d => d.exists() && !upgrade(d.data()).status[key]);
-        for (const d of blank) {
-          const record = upgrade(d.data());
-          tx.update(d.ref, { v: VERSION, status: { ...record.status, [key]: value } });
-          tx.set(doc(history), entry("edit", d.id, record.name, { year: y, changes: [{ label: labelOf(key), from: "", to: value }] }));
+        const nexts = data[y + 1] ? await Promise.all(blank.map(d => tx.get(doc(peopleOf(y + 1), d.id)))) : [];
+        for (const [i, d] of blank.entries()) {
+          const record = upgrade(d.data()), answered = { ...record.status, [key]: value };
+          const status = field === "received" ? withPlan(answered, y) : answered;
+          tx.update(d.ref, { v: VERSION, status });
+          tx.set(doc(history), entry("edit", d.id, record.name, { year: y, changes: statusChanges(record.status, status) }));
+          writeNext(tx, nexts[i], record.status, status, y);
         }
         return blank.length;
       });
@@ -300,7 +334,7 @@ const actions = {
     const ref = doc(peopleOf(y)), batch = writeBatch(db);
     batch.set(ref, {
       name, address, addressAt: dayOf(new Date()), order: Date.now(), v: VERSION,
-      status: Object.fromEntries(Object.entries(answers).filter(([, v]) => v).map(([f, v]) => [columnsFor(y)[f], v])),
+      status: withPlan(Object.fromEntries(Object.entries(answers).filter(([, v]) => v).map(([f, v]) => [columnsFor(y)[f], v])), y),
       other: Object.fromEntries(Object.entries(rest).filter(([, v]) => v).map(([k, v]) => [k.slice(6), v])),
     });
     batch.set(doc(history), entry("add", ref.id, name, { year: y }));
