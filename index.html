@@ -26,7 +26,10 @@
   #notice { background:var(--yes); color:#fff; padding:10px 14px; border-radius:8px; margin-bottom:12px; }
   .choose { margin:2px 0 4px; }
   .badge { background:var(--yes); color:#fff; border-radius:6px; padding:1px 7px; margin-left:6px; font-size:12px; white-space:nowrap; }
-  .yearHead { font-size:17px; margin:18px 0 8px; }
+  .yearBox { margin:14px 0; }
+  .yearBox > summary { cursor:pointer; font-size:17px; font-weight:600; margin-bottom:8px; }
+  .extra, .note { white-space:normal; font-weight:400; font-size:13px; }
+  .extra { min-width:110px; max-width:200px; } .note { max-width:180px; margin-top:4px; }
   .gaps { color:var(--bad); font-size:13px; font-weight:400; white-space:normal; min-width:120px; }
   .undo { margin-left:12px; min-height:32px; padding:2px 10px; background:transparent; color:#fff; border-color:#fff; }
   #error { background:var(--no); color:#fff; padding:10px 14px; border-radius:8px; margin-bottom:12px; }
@@ -47,8 +50,9 @@
   body.full #list th { position:sticky; top:0; background:var(--card); z-index:1; box-shadow:0 1px var(--line); }
   #list th:first-child { min-width:0; width:1%; }
   #list td { white-space:nowrap; }
-  #list td.address { min-width:220px; white-space:normal; }
-  @media (min-width:1000px) { body.full #list .scroll { overflow:visible; } }
+  #list th, #list td { min-width:0; padding:8px 7px; }
+  #list td.address { min-width:190px; white-space:normal; }
+  @media (min-width:1360px) { body.full #list .scroll { overflow:visible; } }
   .views { display:flex; gap:8px; margin-top:14px; }
   .views button { flex:1 1 0; max-width:220px; }
   .link { background:none; border:0; padding:0; min-height:0; min-width:0; font-weight:600; text-decoration:underline; text-underline-offset:3px; text-align:left; }
@@ -75,7 +79,7 @@
   .wide { width:min(1000px, calc(100vw - 32px)); }
   #publishForm { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px; }
   #publishForm input { background:var(--bg); }
-  .cell { min-height:34px; padding:4px 6px; font-size:14px; }
+  .cell { min-height:34px; padding:4px 2px; font-size:14px; }
   .cell.none { color:var(--sub); border-style:dashed; } .cell.yes { color:var(--good); font-weight:600; } .cell.no { color:var(--bad); }
   .entry { border-top:1px solid var(--line); padding:10px 0; font-size:14px; overflow-wrap:anywhere; }
   .actions { flex-wrap:wrap; }
@@ -353,20 +357,39 @@ function card(person) {
 
 let yearMode = "all"; // "all": 모든 연도의 DB를 차례로, 숫자: 그 연도의 DB만
 
-// 연도마다 DB가 따로이므로 표도 연도별로 나눈다.
+// 연도마다 DB가 따로이므로 표도 연도별로 나눈다. 해가 지나도 칸 수는 늘지 않는다.
 function tables(people) {
   if (!isWeb) return [table(people)];
-  return [...new Set(people.map(p => p.year))].flatMap(y => {
+  const narrowed = filtering() || $("search").value.trim() || yearMode !== "all";
+  return [...new Set(people.map(p => p.year))].map(y => {
     const list = people.filter(p => p.year === y);
-    return [el("h2", { className: "yearHead", textContent: `${y}년 DB · ${list.length}명` }), table(list, y)];
+    // 지난 연도는 접어 두고, 찾는 중이거나 직접 펼친 연도는 펼쳐 둔다.
+    const box = el("details", { className: "yearBox", open: !!narrowed || (openYears[y] ?? y === state.thisYear) },
+      el("summary", { textContent: `${y}년 DB · ${list.length}명` }), table(list, y));
+    box.querySelector("summary").onclick = () => { openYears[y] = !box.open; };
+    return box;
   });
 }
+const openYears = {};
 
 function table(people, y) {
   // 비어 있는 열은 빼서 표를 읽기 쉽게 한다.
   const labels = [...new Set(state.fields.filter(f => f.kind !== "name" && f.kind !== "address").map(f => f.label))]
     .filter(label => people.some(p => p.details.some(d => d[0] === label)));
   const detail = (p, label) => (p.details.find(d => d[0] === label) || ["", ""])[1];
+  // 기타 정보는 칸을 늘리지 않고 이름 아래에 적는다.
+  const extras = p => labels.filter(l => l !== "Follow up 내용" && detail(p, l)).map(l => el("div", { className: "sub extra", textContent: `${l}: ${detail(p, l)}` }));
+  const addressCell = p => {
+    const [last, ...older] = oldAddressLines(p);
+    return el("td", { className: "address" }, detail(p, "주소"), ...latestBadge(p),
+      ...(p.addressAt ? [el("div", { className: "sub", textContent: `업데이트 ${p.addressAt}` })] : []), ...(last ? [last] : []),
+      ...(older.length ? [el("details", { className: "sub" }, el("summary", { textContent: `더 예전 주소 ${older.length}개` }), ...older)] : []));
+  };
+  const followCell = p => {
+    const cell = pick(p, "followup", "Follow up"), note = detail(p, "Follow up 내용");
+    if (note) cell.append(el("div", { className: "sub note", textContent: note }));
+    return cell;
+  };
   const mark = value => el("td", { textContent: value || "미정", className: { "예": "yes", "아니오": "no" }[value] || "none" });
   // 명단에서 바로 바꿀 수 있는 칸
   const pick = (p, field, name) => {
@@ -381,18 +404,16 @@ function table(people, y) {
   };
   const FIELDS = ["received", "sent", "receivedNow", "send", "done"];
   const columns = isWeb ? FIELDS : state.years;
-  const head = ["번호", "이름", ...(isWeb ? ["연도"] : []), "Owner", "주소", ...(isWeb ? ["주소 업데이트"] : []), ...columns.map(key => isWeb ? shortOf(key, y) : key), ...(isWeb ? ["Follow up"] : []), ...labels];
+  const head = ["번호", "이름", ...(isWeb ? ["연도"] : []), "Owner", "주소", ...columns.map(key => isWeb ? shortOf(key, y) : key), ...(isWeb ? ["Follow up"] : labels)];
   const numbers = {};
   const rows = people.map(p => el("tr", {},
     el("td", { textContent: numbers[p.year] = (numbers[p.year] || 0) + 1, className: "number" }),
-    el("td", {}, isWeb ? el("button", { textContent: p.name, className: "link", type: "button", title: "수정", onclick: () => openForm(p) }) : p.name, ...missingLine(p)),
+    el("td", {}, isWeb ? el("button", { textContent: p.name, className: "link", type: "button", title: "수정", onclick: () => openForm(p) }) : p.name, ...missingLine(p), ...extras(p)),
     ...(isWeb ? [el("td", { textContent: yy(p.year) })] : []),
     isWeb ? pick(p, "owner", "Owner") : el("td", { textContent: answer(p, "owner") || "미정", className: answer(p, "owner") ? "" : "none" }),
-    el("td", { className: "address" }, detail(p, "주소"), ...latestBadge(p), ...oldAddressLines(p)),
-    ...(isWeb ? [el("td", { textContent: p.addressAt || "-" })] : []),
+    addressCell(p),
     ...columns.map(key => isWeb ? pick(p, key, shortOf(key, y)) : mark(p.status[key])),
-    ...(isWeb ? [pick(p, "followup", "Follow up")] : []),
-    ...labels.map(label => el("td", { textContent: detail(p, label), className: label === "Follow up 내용" ? "address" : "" }))));
+    ...(isWeb ? [followCell(p)] : labels.map(label => el("td", { textContent: detail(p, label) })))));
   return el("div", { className: "scroll" }, el("table", {},
     el("thead", {}, el("tr", {}, ...head.map(t => el("th", { textContent: t, scope: "col" })))), el("tbody", {}, ...rows)));
 }
@@ -417,12 +438,17 @@ const formData = root => ({
 
 // ---------- 빠진 항목 채우기 ----------
 const yy = y => `${String(y).slice(-2)}Y`; // 2026 → 26Y
-// 연도 y의 DB에 있는 항목을 짧게 부르는 이름
-const shortOf = (field, y) => ({ name: "이름", address: "주소", owner: "Owner", followup: "Follow up",
-  received: `${yy(y - 1)} 받음`, sent: `${yy(y - 1)} 보냄`, receivedNow: `${yy(y)} 받음`, send: `${yy(y)} 보낼 예정`, done: `${yy(y)} 보냄` })[field];
-const questions = () => [["owner", "Owner: 누구 컨택인가요?"], ["received", `${yy(state.year - 1)} 카드를 받았나요?`],
-  ["sent", `${yy(state.year - 1)} 카드를 보냈나요?`], ["receivedNow", `${yy(state.year)} 카드를 받았나요?`],
-  ["send", `${yy(state.year)} 카드를 보낼까요?`], ["done", `${yy(state.year)} 카드를 실제로 보냈나요?`],
+// 기기의 현재 날짜를 기준으로 "올해 (26)", "작년 (25)"처럼 부른다. 그 밖의 연도는 24Y.
+const ago = y => {
+  const word = ["올해", "작년"][new Date().getFullYear() - y];
+  return word ? `${word} (${String(y).slice(-2)})` : yy(y);
+};
+// 연도 y의 DB에 있는 항목을 짧게 부르는 이름. 표에서는 26Y, 물어볼 때는 올해 (26)으로 쓴다.
+const shortOf = (field, y, yy_ = yy) => ({ name: "이름", address: "주소", owner: "Owner", followup: "Follow up",
+  received: `${yy_(y - 1)} 받음`, sent: `${yy_(y - 1)} 보냄`, receivedNow: `${yy_(y)} 받음`, send: `${yy_(y)} 보낼 예정`, done: `${yy_(y)} 보냄` })[field];
+const questions = () => [["owner", "Owner: 누구 컨택인가요?"], ["received", `${ago(state.year - 1)} 카드를 받았나요?`],
+  ["sent", `${ago(state.year - 1)} 카드를 보냈나요?`], ["receivedNow", `${ago(state.year)} 카드를 받았나요?`],
+  ["send", `${ago(state.year)} 카드를 보낼까요?`], ["done", `${ago(state.year)} 카드를 실제로 보냈나요?`],
   ["followup", "Follow up할 것이 있나요?"]].filter(([field]) => state.columns[field]);
 // 나중에 생기는 일이라 빠진 항목으로 묻지 않는다.
 const LATER = ["done", "followup"];
@@ -557,7 +583,7 @@ function render() {
   }[$("filter").value] || (p => current(p) && !answer(p, $("filter").value.slice("blank:".length)));
   const owner = $("owner").value;
   for (const option of $("filter").querySelectorAll('[value^="blank:"]'))
-    option.textContent = `${shortOf(option.value.slice("blank:".length), state.year)} 미정`;
+    option.textContent = `${shortOf(option.value.slice("blank:".length), state.year, ago)} 미정`;
   const focused = document.activeElement?.dataset?.cell;
   const shown = visible = (isWeb && listView && yearMode === "all" ? state.all : state.people).filter(p =>
     matches(p) &&
