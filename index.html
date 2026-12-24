@@ -7,6 +7,8 @@
 <meta name="robots" content="noindex">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>홀리데이 카드 명단</title>
+<link rel="icon" type="image/svg+xml" href="logo.svg">
+<link rel="apple-touch-icon" href="logo-180.png">
 <style>
   :root { color-scheme: light dark; --bg:#f6f7f5; --card:#fff; --ink:#1d2521; --sub:#5d6963; --line:#d5dbd7; --yes:#1f6b46; --no:#a13a32; }
   @media (prefers-color-scheme: dark) { :root { --bg:#151917; --card:#1f2522; --ink:#e9eeeb; --sub:#a2aea8; --line:#38413c; --yes:#2f8159; --no:#b04a41; } }
@@ -14,6 +16,8 @@
   body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.5 -apple-system, "Apple SD Gothic Neo", sans-serif; }
   main { max-width:1100px; margin:auto; padding:24px 16px 64px; }
   h1 { font-size:24px; margin:0; }
+  .brand { display:flex; align-items:center; gap:10px; margin-bottom:4px; }
+  .brand svg { flex:none; }
   .sub { color:var(--sub); font-size:14px; overflow-wrap:anywhere; }
   .bar { position:sticky; top:0; background:var(--bg); padding:12px 0; display:flex; flex-wrap:wrap; gap:8px; }
   input, select, button, .export { font:inherit; color:inherit; background:var(--card); border:1px solid var(--line); border-radius:8px; padding:8px 12px; min-height:42px; }
@@ -94,7 +98,8 @@
 </head>
 <body>
 <main>
-  <h1 id="title">홀리데이 카드 명단</h1>
+  <div class="brand"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="40" height="40" aria-hidden="true"><rect x="3" y="9" width="42" height="31" rx="4" fill="#2f8159"/><path d="m4 12 20 15 20-15" fill="none" stroke="#fff6e6" stroke-width="2.4" stroke-linejoin="round"/>
+<path d="M24 36c-6-4.500-9-7.500-9-11.200A4.800 4.800 0 0 1 24 22.300a4.800 4.800 0 0 1 9 2.500C33 28.500 30 31.500 24 36z" fill="#c0392f" stroke="#2f8159" stroke-width="2"/></svg><h1 id="title">홀리데이 카드 명단</h1></div>
   <section id="login" class="panel" hidden>
     <p>허용된 Google 계정으로 로그인하면 명단을 볼 수 있습니다.</p>
     <button id="loginButton" class="primary" type="button" hidden>Google로 로그인</button>
