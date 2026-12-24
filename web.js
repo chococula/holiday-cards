@@ -20,7 +20,7 @@ const FOLLOW_UP = "Follow up", FOLLOW_NOTE = "Follow up 내용";
 const columnsFor = y => ({ owner: OWNER, received: `${y - 1} 받음`, sent: `${y - 1} 보냄`,
   receivedNow: `${y} 받음`, send: `${y} 보낼 예정`, done: `${y} 보냄`, followup: FOLLOW_UP });
 let year = YEAR, COLUMNS = columnsFor(YEAR); // 화면에서 고른 연도
-const labelOf = key => key === OWNER ? "Owner" : key;
+const labelOf = key => key === OWNER ? "Owner" : key.replace(/^20(\d\d) /, "$1Y "); // "2026 받음" → "26Y 받음"
 const VERSION = 2;
 
 // 처음에는 '2026 보냄' 하나에 보낼 계획을 적었다(v가 없는 기록). 그 값은 '보낼 예정'으로 읽는다.
@@ -363,7 +363,7 @@ const make = (tag, props, ...children) => {
 };
 const describe = e => [
   make("strong", { textContent: `${e.year ? `[${e.year}] ` : ""}${e.name || "(이름 없음)"} · ${TYPES[e.type] || e.type}` }),
-  ...e.changes.map(c => make("div", { textContent: `${c.label}: ${c.from || "없음"} → ${c.to || "없음"}` })),
+  ...e.changes.map(c => make("div", { textContent: `${labelOf(c.label)}: ${c.from || "없음"} → ${c.to || "없음"}` })),
 ];
 const timeText = at => at.toDate().toLocaleString("ko-KR", { dateStyle: "medium", timeStyle: "short" });
 
@@ -629,7 +629,7 @@ function download(name, data, type = "application/octet-stream") {
 
 function tableOf(chosen, y) {
   const labels = labelsOf(chosen), years = yearKeysOf(chosen, y);
-  return [["연도", "이름", "Owner", "주소", ADDRESS_AT, "이전 주소", FOLLOW_UP, ...labels, ...years],
+  return [["연도", "이름", "Owner", "주소", ADDRESS_AT, "이전 주소", FOLLOW_UP, ...labels, ...years.map(labelOf)],
     ...chosen.map(r => [String(y), r.name, r.status[OWNER] || "", r.address, r.addressAt || "", (r.oldAddresses || []).map(o => `${o.address} (${o.until}까지)`).join(" / "), r.status[FOLLOW_UP] || "", ...labels.map(l => r.other[l] || ""), ...years.map(y => r.status[y] || "")])];
 }
 

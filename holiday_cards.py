@@ -153,6 +153,7 @@ def extract(rows, header, names, addresses):
         for c, h in enumerate(headers):
             if not h or not row[c] or c in names or c in addresses or norm(h) in ROW_NUMBERS:
                 continue
+            h = re.sub(r"^(\d\d)Y ", r"20\1 ", h)  # 이 사이트에서 받은 Excel의 "26Y 받음"
             if norm(h) == "owner" and row[c] in OWNERS:
                 h = OWNER
             valid = is_answer(h) and row[c] in (OWNERS if h == OWNER else VALUES)

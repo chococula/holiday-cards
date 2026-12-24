@@ -26,6 +26,7 @@
   #notice { background:var(--yes); color:#fff; padding:10px 14px; border-radius:8px; margin-bottom:12px; }
   .choose { margin:2px 0 4px; }
   .badge { background:var(--yes); color:#fff; border-radius:6px; padding:1px 7px; margin-left:6px; font-size:12px; white-space:nowrap; }
+  .yearHead { font-size:17px; margin:18px 0 8px; }
   .gaps { color:var(--bad); font-size:13px; font-weight:400; white-space:normal; min-width:120px; }
   .undo { margin-left:12px; min-height:32px; padding:2px 10px; background:transparent; color:#fff; border-color:#fff; }
   #error { background:var(--no); color:#fff; padding:10px 14px; border-radius:8px; margin-bottom:12px; }
@@ -147,11 +148,11 @@
       <option value="followup">Follow up 있는 사람</option>
       <optgroup label="미정만 보기">
         <option value="missing">미정 항목 있는 사람</option>
-        <option value="blank:send">올해 보낼지 미정</option>
-        <option value="blank:received">작년에 받았는지 미정</option>
-        <option value="blank:sent">작년에 보냈는지 미정</option>
-        <option value="blank:receivedNow">올해 받았는지 미정</option>
-        <option value="blank:done">올해 보냈는지 미정</option>
+        <option value="blank:received"></option>
+        <option value="blank:sent"></option>
+        <option value="blank:receivedNow"></option>
+        <option value="blank:send"></option>
+        <option value="blank:done"></option>
         <option value="blank:followup">Follow up 미정</option>
       </optgroup>
     </select>
@@ -352,7 +353,16 @@ function card(person) {
 
 let yearMode = "all"; // "all": 모든 연도의 DB를 차례로, 숫자: 그 연도의 DB만
 
-function table(people) {
+// 연도마다 DB가 따로이므로 표도 연도별로 나눈다.
+function tables(people) {
+  if (!isWeb) return [table(people)];
+  return [...new Set(people.map(p => p.year))].flatMap(y => {
+    const list = people.filter(p => p.year === y);
+    return [el("h2", { className: "yearHead", textContent: `${y}년 DB · ${list.length}명` }), table(list, y)];
+  });
+}
+
+function table(people, y) {
   // 비어 있는 열은 빼서 표를 읽기 쉽게 한다.
   const labels = [...new Set(state.fields.filter(f => f.kind !== "name" && f.kind !== "address").map(f => f.label))]
     .filter(label => people.some(p => p.details.some(d => d[0] === label)));
@@ -369,18 +379,18 @@ function table(people) {
     select.onchange = () => save(p, field, select.value);
     return el("td", {}, select);
   };
-  const FIELDS = { "작년 받음": "received", "작년 보냄": "sent", "받음": "receivedNow", "보낼 예정": "send", "보냄": "done" };
-  const columns = isWeb ? Object.keys(FIELDS) : state.years;
-  const head = ["번호", "이름", ...(isWeb ? ["연도"] : []), "Owner", "주소", ...(isWeb ? ["주소 업데이트"] : []), ...columns, ...(isWeb ? ["Follow up"] : []), ...labels];
+  const FIELDS = ["received", "sent", "receivedNow", "send", "done"];
+  const columns = isWeb ? FIELDS : state.years;
+  const head = ["번호", "이름", ...(isWeb ? ["연도"] : []), "Owner", "주소", ...(isWeb ? ["주소 업데이트"] : []), ...columns.map(key => isWeb ? shortOf(key, y) : key), ...(isWeb ? ["Follow up"] : []), ...labels];
   const numbers = {};
   const rows = people.map(p => el("tr", {},
     el("td", { textContent: numbers[p.year] = (numbers[p.year] || 0) + 1, className: "number" }),
     el("td", {}, isWeb ? el("button", { textContent: p.name, className: "link", type: "button", title: "수정", onclick: () => openForm(p) }) : p.name, ...missingLine(p)),
-    ...(isWeb ? [el("td", { textContent: p.year })] : []),
+    ...(isWeb ? [el("td", { textContent: yy(p.year) })] : []),
     isWeb ? pick(p, "owner", "Owner") : el("td", { textContent: answer(p, "owner") || "미정", className: answer(p, "owner") ? "" : "none" }),
     el("td", { className: "address" }, detail(p, "주소"), ...latestBadge(p), ...oldAddressLines(p)),
     ...(isWeb ? [el("td", { textContent: p.addressAt || "-" })] : []),
-    ...columns.map(key => isWeb ? pick(p, FIELDS[key], key) : mark(p.status[key])),
+    ...columns.map(key => isWeb ? pick(p, key, shortOf(key, y)) : mark(p.status[key])),
     ...(isWeb ? [pick(p, "followup", "Follow up")] : []),
     ...labels.map(label => el("td", { textContent: detail(p, label), className: label === "Follow up 내용" ? "address" : "" }))));
   return el("div", { className: "scroll" }, el("table", {},
@@ -406,15 +416,18 @@ const formData = root => ({
 });
 
 // ---------- 빠진 항목 채우기 ----------
-const questions = () => [["owner", "Owner: 누구 컨택인가요?"], ["received", `${state.year - 1}년에 카드를 받았나요?`],
-  ["sent", `${state.year - 1}년에 카드를 보냈나요?`], ["receivedNow", `${state.year}년에 카드를 받았나요?`],
-  ["send", `${state.year}년에 보낼까요?`], ["done", `${state.year}년 카드를 실제로 보냈나요?`],
+const yy = y => `${String(y).slice(-2)}Y`; // 2026 → 26Y
+// 연도 y의 DB에 있는 항목을 짧게 부르는 이름
+const shortOf = (field, y) => ({ name: "이름", address: "주소", owner: "Owner", followup: "Follow up",
+  received: `${yy(y - 1)} 받음`, sent: `${yy(y - 1)} 보냄`, receivedNow: `${yy(y)} 받음`, send: `${yy(y)} 보낼 예정`, done: `${yy(y)} 보냄` })[field];
+const questions = () => [["owner", "Owner: 누구 컨택인가요?"], ["received", `${yy(state.year - 1)} 카드를 받았나요?`],
+  ["sent", `${yy(state.year - 1)} 카드를 보냈나요?`], ["receivedNow", `${yy(state.year)} 카드를 받았나요?`],
+  ["send", `${yy(state.year)} 카드를 보낼까요?`], ["done", `${yy(state.year)} 카드를 실제로 보냈나요?`],
   ["followup", "Follow up할 것이 있나요?"]].filter(([field]) => state.columns[field]);
 // 나중에 생기는 일이라 빠진 항목으로 묻지 않는다.
-const LATER = ["receivedNow", "done", "followup"];
+const LATER = ["done", "followup"];
 const askable = () => questions().filter(([field]) => !LATER.includes(field));
-const SHORT = { name: "이름", address: "주소", owner: "Owner", received: "작년 받음", sent: "작년 보냄", send: "보낼 예정" };
-const gaps = p => [...p.missing, ...askable().map(([field]) => field).filter(field => !answer(p, field))].map(key => SHORT[key]);
+const gaps = p => [...p.missing, ...askable().map(([field]) => field).filter(field => !answer(p, field))].map(key => shortOf(key, p.year || state.year));
 const incomplete = p => gaps(p).length > 0;
 // '미정 항목 있는 사람'으로 볼 때는 무엇이 빠졌는지 이름 아래에 알려준다.
 const missingLine = p => $("filter").value === "missing" && incomplete(p)
@@ -464,7 +477,7 @@ function buildForm() {
   const of = kind => state.fields.filter(f => f.kind === kind).map(fieldInput);
   const others = of("other");
   $("fields").replaceChildren(...of("name"), ...of("address"),
-    ...(editing ? [] : questions().map(([field, label]) => fieldChoice(field, label, field !== "send" && !LATER.includes(field)))),
+    ...(editing ? [] : questions().map(([field, label]) => fieldChoice(field, label, !["receivedNow", "send", ...LATER].includes(field)))),
     ...of("note"),
     ...(others.length ? [el("details", {}, el("summary", { textContent: "기타 항목 (선택)" }), ...others)] : []));
 }
@@ -543,12 +556,14 @@ function render() {
     followup: p => answer(p, "followup") === "예",
   }[$("filter").value] || (p => current(p) && !answer(p, $("filter").value.slice("blank:".length)));
   const owner = $("owner").value;
+  for (const option of $("filter").querySelectorAll('[value^="blank:"]'))
+    option.textContent = `${shortOf(option.value.slice("blank:".length), state.year)} 미정`;
   const focused = document.activeElement?.dataset?.cell;
   const shown = visible = (isWeb && listView && yearMode === "all" ? state.all : state.people).filter(p =>
     matches(p) &&
     (owner === "all" || answer(p, "owner") === owner) &&
     (p.name + " " + p.details.map(d => d[1]).join(" ")).toLowerCase().includes(query));
-  $("list").replaceChildren(...(listView && shown.length ? [table(shown)] : shown.map(card)));
+  $("list").replaceChildren(...(listView && shown.length ? tables(shown) : shown.map(card)));
   if (!shown.length) $("list").append(el("p", { textContent: isWeb && !state.all?.length
     ? "온라인 DB에 저장된 사람이 아직 없습니다. 위에서 Excel 주소록을 올리거나 '새 사람 추가'를 눌러 주세요."
     : "조건에 맞는 사람이 없습니다. 검색어나 필터를 바꿔 보세요." }));
