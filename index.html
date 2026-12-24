@@ -100,6 +100,22 @@
   button:disabled { opacity:.5; cursor:default; }
   #webControls { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:12px; }
   #webControls .sub { flex:1 1 220px; }
+  /* 휴대폰의 '한 명씩 체크': 한 사람이 한 장이고, 옆으로 밀어 넘긴다. */
+  .deckMenu, .deckNav { display:none; }
+  body.deck main { padding-top:14px; padding-bottom:calc(92px + env(safe-area-inset-bottom)); }
+  body.deck .deckMenu { display:block; width:100%; margin:10px 0; }
+  body.deck .bar { position:static; padding:0 0 12px; }
+  body.deck:not(.menuOpen) .bar, body.deck:not(.menuOpen) #webControls { display:none; }
+  body.deck #list { display:flex; align-items:flex-start; gap:12px; overflow-x:auto; overscroll-behavior-x:contain; scroll-snap-type:x mandatory; scrollbar-width:none; }
+  body.deck #list::-webkit-scrollbar { display:none; }
+  body.deck .person { flex:0 0 100%; min-width:0; margin:0; display:block; scroll-snap-align:start; scroll-snap-stop:always; }
+  body.deck .info { margin-bottom:14px; }
+  body.deck .info strong { font-size:22px; }
+  body.deck .question { justify-content:flex-start; margin-bottom:12px; }
+  body.deck .question span { flex:1 0 100%; margin:0; }
+  body.deck .question button { flex:1 1 0; min-height:44px; }
+  body.deck .deckNav { display:flex; align-items:center; justify-content:space-between; gap:12px; position:fixed; z-index:3; left:0; right:0; bottom:0; padding:10px 16px calc(10px + env(safe-area-inset-bottom)); background:var(--card); border-top:1px solid var(--line); }
+  .deckNav button { min-width:96px; }
 </style>
 </head>
 <body>
@@ -140,6 +156,7 @@
     <button id="showCards" class="yes" type="button">한 명씩 체크</button>
     <button id="showList" class="yes" type="button">전체 DB 보기</button>
   </div>
+  <button id="deckMenu" class="deckMenu" type="button" aria-expanded="false">검색 · 필터 · 메뉴</button>
   <div class="bar">
     <input id="search" type="search" placeholder="이름, 주소 검색" aria-label="검색">
     <select id="year" aria-label="연도"></select>
@@ -175,6 +192,11 @@
   <div id="notice" role="status" hidden></div>
   <div id="error" role="alert" hidden></div>
   <div id="list"></div>
+  <nav id="deckNav" class="deckNav" aria-label="사람 넘기기">
+    <button id="deckPrev" type="button">‹ 이전</button>
+    <span id="deckCount" aria-live="polite"></span>
+    <button id="deckNext" type="button">다음 ›</button>
+  </nav>
   </div>
 </main>
 <dialog id="historyDialog" aria-labelledby="historyTitle">
@@ -563,10 +585,52 @@ function summary() {
 }
 
 let visible = []; // 지금 화면에 보이는 사람
-let listView = location.hash !== "#cards";
+// 휴대폰에서는 카드로, 넓은 화면에서는 표로 시작한다.
+const phone = matchMedia("(max-width: 700px)");
+let listView = location.hash ? location.hash !== "#cards" : !phone.matches;
+
+// ---------- 휴대폰: 한 장씩 넘기기 ----------
+const isDeck = () => phone.matches && !listView;
+let deckId = null, deckIndex = 0; // 지금 보고 있는 사람과 그 순서
+const deckStep = () => $("list").clientWidth + 12; // 카드 너비 + 사이 간격
+
+function deckShow() {
+  const last = visible.length - 1;
+  $("deckNav").hidden = last < 0;
+  $("deckCount").textContent = `${deckIndex + 1} / ${last + 1}`;
+  $("deckPrev").disabled = deckIndex <= 0;
+  $("deckNext").disabled = deckIndex >= last;
+}
+
+// 화면을 다시 그린 뒤에도 보던 사람에 머문다. 그 사람이 목록에서 빠졌으면 다음 사람이 그 자리에 온다.
+function deckPlace() {
+  if (!isDeck()) return;
+  const found = visible.findIndex(p => p.id === deckId);
+  deckIndex = found >= 0 ? found : Math.max(0, Math.min(deckIndex, visible.length - 1));
+  deckId = visible[deckIndex]?.id ?? null;
+  $("list").scrollTo({ left: deckIndex * deckStep(), behavior: "instant" });
+  deckShow();
+}
+
+function deckMove(by) {
+  const to = Math.max(0, Math.min(deckIndex + by, visible.length - 1));
+  $("list").scrollTo({ left: to * deckStep(), behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
+}
+
+function deckScrolled() {
+  if (!isDeck() || !visible.length || !$("list").clientWidth) return;
+  deckIndex = Math.max(0, Math.min(Math.round($("list").scrollLeft / deckStep()), visible.length - 1));
+  deckId = visible[deckIndex].id;
+  deckShow();
+}
+
+// 검색이나 필터를 바꾸면 첫 번째 사람부터 보여준다.
+function deckFirst() { deckId = null; deckIndex = 0; }
 
 function render() {
   document.body.classList.toggle("full", listView);
+  document.body.classList.toggle("deck", isDeck());
+  $("deckMenu").textContent = filtering() || $("search").value.trim() ? "검색 · 필터 · 메뉴 (필터 켜짐)" : "검색 · 필터 · 메뉴";
   $("showCards").setAttribute("aria-pressed", !listView);
   $("showList").setAttribute("aria-pressed", listView);
   const query = $("search").value.trim().toLowerCase();
@@ -594,6 +658,7 @@ function render() {
     ? "온라인 DB에 저장된 사람이 아직 없습니다. 위에서 Excel 주소록을 올리거나 '새 사람 추가'를 눌러 주세요."
     : "조건에 맞는 사람이 없습니다. 검색어나 필터를 바꿔 보세요." }));
   if (focused) [...$("list").querySelectorAll(".cell")].find(c => c.dataset.cell === focused)?.focus();
+  deckPlace();
   summary();
 }
 
@@ -602,7 +667,7 @@ async function save(person, field, value) {
   try {
     await api("/api/update", { year: person.year, id: person.id, field, value });
     showError();
-    if (isWeb && filtering()) showNotice(`${person.name}: '${value || "미정"}'(으)로 저장했습니다.`, () => save({ ...person, status: { ...person.status, [state.columnsBy[person.year][field]]: value } }, field, before));
+    if (isWeb && filtering()) showNotice(`${person.name}: '${value || "미정"}'(으)로 저장했습니다.`, () => (deckId = person.id, save)({ ...person, status: { ...person.status, [state.columnsBy[person.year][field]]: value } }, field, before));
     if (isWeb) return; // DB가 바뀌면 receive()가 화면을 고친다.
     person.status[state.columns[field]] = value;
     // 목록은 그대로 두고 이 카드만 바꿔, 필터 중에도 누른 사람이 바로 사라지지 않게 한다.
@@ -662,6 +727,8 @@ function receive(data) {
   $("title").textContent = `${state.year} 홀리데이 카드 명단`;
   if (!sameList) return render();
   for (const p of state.people) shown.get(p.id)?.replaceWith(card(p));
+  visible = visible.map(old => state.people.find(p => p.id === old.id) || old);
+  deckPlace();
   summary();
 }
 
@@ -677,8 +744,14 @@ async function load() {
   }
 }
 
-$("search").oninput = render;
-$("filter").onchange = $("owner").onchange = () => { $("notice").hidden = true; render(); };
+$("search").oninput = () => { deckFirst(); render(); };
+$("filter").onchange = $("owner").onchange = () => { $("notice").hidden = true; deckFirst(); render(); };
+$("list").addEventListener("scroll", deckScrolled, { passive: true });
+$("deckPrev").onclick = () => deckMove(-1);
+$("deckNext").onclick = () => deckMove(1);
+$("deckMenu").onclick = () => $("deckMenu").setAttribute("aria-expanded", document.body.classList.toggle("menuOpen"));
+phone.onchange = render;
+addEventListener("resize", deckPlace);
 function setYear(mode) {
   yearMode = mode;
   // '모든 연도'는 표에서만 볼 수 있다.
