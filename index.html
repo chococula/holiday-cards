@@ -97,7 +97,10 @@
   fieldset { border:1px solid var(--line); border-radius:8px; min-width:0; }
   fieldset label { display:flex; gap:8px; align-items:baseline; padding:4px 0; font-size:14px; overflow-wrap:anywhere; }
   fieldset input { flex:none; min-height:0; }
-  button:disabled { opacity:.5; cursor:default; }
+  button:disabled, select:disabled { opacity:.5; cursor:default; }
+  .question.off span { color:var(--sub); opacity:.7; } .question.off button { opacity:.35; background:var(--line); }
+  .always button[aria-pressed=true], .cell.always { opacity:1; }
+  #list td.off { background:var(--line); }
   #webControls { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:12px; }
   #webControls .sub { flex:1 1 220px; }
   /* 휴대폰의 '한 명씩 체크': 한 사람이 한 장이고, 옆으로 밀어 넘긴다. */
@@ -132,7 +135,7 @@
   body.deck .info strong { font-size:22px; }
   body.deck .question { justify-content:flex-start; margin-bottom:12px; }
   body.deck .question span { flex:1 0 100%; margin:0; }
-  body.deck .question button { flex:1 1 0; min-height:44px; }
+  body.deck .question button { flex:1 1 0; min-height:44px; min-width:0; padding:8px 2px; }
   body.deck .deckNav { display:flex; align-items:center; justify-content:space-between; gap:12px; position:fixed; z-index:3; left:0; right:0; bottom:0; padding:10px 16px calc(10px + env(safe-area-inset-bottom)); background:var(--card); border-top:1px solid var(--line); }
   .deckNav button { min-width:96px; }
 </style>
@@ -202,6 +205,7 @@
       <option>공통</option>
       <option>Wife</option>
       <option>Husband</option>
+      <option>Family</option>
       <option value="">Owner 미정</option>
     </select>
     <button id="add" data-hint="이름, 주소와 받음·보냄 입력" class="primary" type="button">새 사람 추가</button>
@@ -304,7 +308,13 @@
 <script>
 const $ = id => document.getElementById(id);
 let state = { people: [], fields: [], years: [], columns: {}, year: 0, file: "" };
-const answer = (person, field) => person.status[(state.columnsBy?.[person.year] || state.columns)[field]] || "";
+const stored = (person, field) => person.status[(state.columnsBy?.[person.year] || state.columns)[field]] || "";
+// Family는 카드를 받았는지 따지지 않고 항상 보낸다.
+const FAMILY = "Family";
+const isFamily = person => stored(person, "owner") === FAMILY;
+const answer = (person, field) => field === "send" && isFamily(person) ? "예" : stored(person, field);
+const skips = (person, field) => isFamily(person) && ["received", "receivedNow"].includes(field);
+const fixed = (person, field) => isFamily(person) && field === "send";
 
 const isWeb = document.documentElement.dataset.mode === "web";
 
@@ -358,13 +368,16 @@ function el(tag, props = {}, ...children) {
   return node;
 }
 
-const choices = field => field === "owner" ? ["공통", "Wife", "Husband"] : ["예", "아니오"];
+const choices = field => field === "owner" ? ["공통", "Wife", "Husband", FAMILY] : ["예", "아니오"];
 
 function question(person, field, label) {
-  const row = el("div", { className: "question" }, el("span", { textContent: label }));
+  const skip = skips(person, field), always = fixed(person, field);
+  const row = el("div", { className: `question${skip ? " off" : always ? " always" : ""}` },
+    el("span", { textContent: label + (skip ? " (Family는 확인 안 함)" : always ? " (Family는 항상 보냄)" : "") }));
   for (const value of choices(field)) {
     const button = el("button", { textContent: value, className: value === "아니오" ? "no" : "yes", type: "button" });
-    button.setAttribute("aria-pressed", answer(person, field) === value);
+    button.setAttribute("aria-pressed", !skip && answer(person, field) === value);
+    button.disabled = skip || always;
     button.setAttribute("aria-label", `${person.name}, ${label} ${value}`);
     // 선택된 답을 다시 누르면 미정으로 돌아간다.
     button.onclick = () => save(person, field, answer(person, field) === value ? "" : value);
@@ -448,15 +461,17 @@ function table(people, y) {
   const mark = value => el("td", { textContent: value || "미정", className: { "예": "yes", "아니오": "no" }[value] || "none" });
   // 명단에서 바로 바꿀 수 있는 칸
   const pick = (p, field, name) => {
-    const value = answer(p, field);
-    const select = el("select", { className: `cell ${{ "": "none", "아니오": "no" }[value] ?? (field === "owner" ? "" : "yes")}` },
-      ...["", ...choices(field)].map(v => new Option(v || "미정", v)));
+    const skip = skips(p, field), always = fixed(p, field), value = skip ? "" : answer(p, field);
+    const select = el("select", { className: `cell ${{ "": "none", "아니오": "no" }[value] ?? (field === "owner" ? "" : "yes")}${always ? " always" : ""}`, disabled: skip || always },
+      ...["", ...choices(field)].map(v => new Option(v || (skip ? "—" : "미정"), v)));
     select.value = value;
     select.dataset.cell = `${p.year}/${p.id}/${field}`;
     select.setAttribute("aria-label", `${p.name}, ${p.year}년 ${name}`);
     select.onchange = () => save(p, field, select.value);
-    return el("td", {}, select);
+    if (skip || always) select.title = skip ? "Family는 확인하지 않습니다." : "Family는 항상 보냅니다.";
+    return el("td", { className: skip ? "off" : "" }, select);
   };
+  const fieldOf = key => Object.keys(state.columns).find(f => state.columns[f] === key);
   const FIELDS = ["received", "sent", "receivedNow", "send", "done"];
   const columns = isWeb ? FIELDS : state.years;
   const head = ["번호", "이름", ...(isWeb ? ["연도"] : []), "Owner", "주소", ...columns.map(key => isWeb ? shortOf(key, y) : key), ...(isWeb ? ["Follow up"] : labels)];
@@ -467,7 +482,7 @@ function table(people, y) {
     ...(isWeb ? [el("td", { textContent: yy(p.year) })] : []),
     isWeb ? pick(p, "owner", "Owner") : el("td", { textContent: answer(p, "owner") || "미정", className: answer(p, "owner") ? "" : "none" }),
     addressCell(p),
-    ...columns.map(key => isWeb ? pick(p, key, shortOf(key, y)) : mark(p.status[key])),
+    ...columns.map(key => isWeb ? pick(p, key, shortOf(key, y)) : skips(p, fieldOf(key)) ? el("td", { textContent: "—", className: "none off" }) : mark(fieldOf(key) ? answer(p, fieldOf(key)) : p.status[key])),
     ...(isWeb ? [followCell(p)] : labels.map(label => el("td", { textContent: detail(p, label) })))));
   return el("div", { className: "scroll" }, el("table", {},
     el("thead", {}, el("tr", {}, ...head.map(t => el("th", { textContent: t, scope: "col" })))), el("tbody", {}, ...rows)));
@@ -491,6 +506,18 @@ const formData = root => ({
   answers: Object.fromEntries([...root.querySelectorAll("select")].map(s => [s.dataset.answer, s.value])),
 });
 
+// 입력 창에서 Owner를 Family로 고르면 받음은 묻지 않고 보낼 예정은 "예"로 고정한다.
+function lockFamily(root) {
+  const owner = root.querySelector('[data-answer="owner"]');
+  if (!owner) return;
+  const lock = owner.value === FAMILY;
+  for (const select of root.querySelectorAll('[data-answer="received"], [data-answer="receivedNow"], [data-answer="send"]')) {
+    if (select.disabled === lock) continue;
+    select.disabled = lock;
+    select.value = lock && select.dataset.answer === "send" ? "예" : "";
+  }
+}
+
 // ---------- 빠진 항목 채우기 ----------
 const yy = y => `${String(y).slice(-2)}Y`; // 2026 → 26Y
 // 기기의 현재 날짜를 기준으로 "올해 (26)", "작년 (25)"처럼 부른다. 그 밖의 연도는 24Y.
@@ -508,7 +535,7 @@ const questions = () => [["owner", "Owner: 누구 컨택인가요?"], ["received
 // 나중에 생기는 일이라 빠진 항목으로 묻지 않는다.
 const LATER = ["done", "followup"];
 const askable = () => questions().filter(([field]) => !LATER.includes(field));
-const gaps = p => [...p.missing, ...askable().map(([field]) => field).filter(field => !answer(p, field))].map(key => shortOf(key, p.year || state.year));
+const gaps = p => [...p.missing, ...askable().map(([field]) => field).filter(field => !answer(p, field) && !skips(p, field))].map(key => shortOf(key, p.year || state.year));
 const incomplete = p => gaps(p).length > 0;
 // '미정 항목 있는 사람'으로 볼 때는 무엇이 빠졌는지 이름 아래에 알려준다.
 const missingLine = p => $("filter").value === "missing" && incomplete(p)
@@ -528,7 +555,7 @@ function nextFill() {
   $("fillInfo").textContent = [`남은 사람 ${waiting.length}명`, ...filling.details.map(d => `${d[0]}: ${d[1]}`)].join(" · ");
   $("fillFields").replaceChildren(
     ...state.fields.filter(f => filling.missing.includes(f.kind)).map(fieldInput),
-    ...askable().filter(([field]) => !answer(filling, field)).map(([field, label]) => fieldChoice(field, label, false)));
+    ...askable().filter(([field]) => !answer(filling, field) && !skips(filling, field)).map(([field, label]) => fieldChoice(field, label, false)));
   $("fillError").textContent = "";
   if (!$("fillDialog").open) $("fillDialog").showModal();
   $("fillFields").querySelector("input, select").focus();
@@ -707,7 +734,7 @@ function render() {
     waiting: p => answer(p, "send") === "예" && answer(p, "done") !== "예",
     done: p => answer(p, "done") === "예",
     followup: p => answer(p, "followup") === "예",
-  }[$("filter").value] || (p => current(p) && !answer(p, $("filter").value.slice("blank:".length)));
+  }[$("filter").value] || (p => { const field = $("filter").value.slice("blank:".length); return current(p) && !answer(p, field) && !skips(p, field); });
   const owner = $("owner").value;
   for (const option of $("filter").querySelectorAll('[value^="blank:"]'))
     option.textContent = `${shortOf(option.value.slice("blank:".length), state.year, ago)} 미정`;
@@ -727,11 +754,16 @@ function render() {
 }
 
 async function save(person, field, value) {
-  const before = answer(person, field);
+  const before = answer(person, field), plan = answer(person, "send");
+  const forced = field === "owner" && value === FAMILY && plan !== "예"; // 보낼 예정도 함께 바뀐다.
   try {
     await api("/api/update", { year: person.year, id: person.id, field, value });
     showError();
-    if (isWeb && filtering()) showNotice(`${person.name}: '${value || "미정"}'(으)로 저장했습니다.`, () => (deckId = person.id, save)({ ...person, status: { ...person.status, [state.columnsBy[person.year][field]]: value } }, field, before));
+    if (isWeb && (forced || filtering())) showNotice(`${person.name}: '${value || "미정"}'(으)로 저장했습니다.${forced ? " Family이므로 보낼 예정도 '예'로 바꿨습니다." : ""}`, async () => {
+      deckId = person.id;
+      await save({ ...person, status: { ...person.status, [state.columnsBy[person.year][field]]: value } }, field, before);
+      if (forced) await save(person, "send", plan);
+    });
     if (isWeb) return; // DB가 바뀌면 receive()가 화면을 고친다.
     person.status[state.columns[field]] = value;
     // 목록은 그대로 두고 이 카드만 바꿔, 필터 중에도 누른 사람이 바로 사라지지 않게 한다.
@@ -744,7 +776,7 @@ async function save(person, field, value) {
 }
 
 // ---------- 미정 한꺼번에 바꾸기 ----------
-const bulkTargets = () => visible.filter(p => p.year === state.year && !answer(p, $("bulkField").value));
+const bulkTargets = () => visible.filter(p => p.year === state.year && !answer(p, $("bulkField").value) && !skips(p, $("bulkField").value));
 
 function showBulk() {
   const field = $("bulkField").value, count = bulkTargets().length;
@@ -860,6 +892,7 @@ $("formYear").onchange = () => {
   buildForm();
   for (const box of $("fields").querySelectorAll("input")) box.value = kept.values[box.dataset.col] || "";
   for (const box of $("fields").querySelectorAll("select")) box.value = kept.answers[box.dataset.answer] || "";
+  lockFamily($("fields"));
 };
 $("showCards").onclick = () => switchView(false);
 $("showList").onclick = () => switchView(true);
@@ -872,6 +905,7 @@ $("bulkField").onchange = showBulk;
 $("bulkForm").onsubmit = submitBulk;
 $("bulkClose").onclick = () => $("bulkDialog").close();
 $("fillForm").onsubmit = submitFill;
+$("fields").onchange = $("fillFields").onchange = event => lockFamily(event.currentTarget);
 $("fillSkip").onclick = () => { skipped.add(filling.id); nextFill(); };
 $("fillClose").onclick = () => $("fillDialog").close();
 $("cancel").onclick = () => $("dialog").close();

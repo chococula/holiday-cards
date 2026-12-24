@@ -11,7 +11,7 @@ const history = collection(db, "history"); // 누가 언제 무엇을 바꿨는�
 const versions = collection(db, "versions"); // 날짜별로 확정한 전체 명단의 목록
 const versionData = collection(db, "versionData"); // 각 버전의 실제 내용
 let email = "";
-const OWNER = "누구 컨택";
+const OWNER = "누구 컨택", FAMILY = "Family"; // Family는 받았는지와 상관없이 항상 보낸다.
 const now = new Date();
 // 1~2월은 아직 지난 연말 시즌으로 본다.
 const YEAR = now.getFullYear() - (now.getMonth() < 2 ? 1 : 0);
@@ -33,7 +33,7 @@ function upgrade(data) {
   }
   return { ...record, v: VERSION };
 }
-const CHOICES = field => field === "owner" ? ["", "공통", "Wife", "Husband"] : ["", "예", "아니오"];
+const CHOICES = field => field === "owner" ? ["", "공통", "Wife", "Husband", FAMILY] : ["", "예", "아니오"];
 
 let data = {}; // DB의 현재 내용: { 2026: [{ id, name, address, status, other, order }], 2025: … }
 let records = []; // 고른 연도의 명단
@@ -89,7 +89,8 @@ window.changeYear = y => {
 };
 
 // 지난해에 카드를 받은 사람은 올해 보낼 예정을 "예"로 채운다. 이미 정해 둔 답은 바꾸지 않는다.
-const withPlan = (status, y) => status[`${y - 1} 받음`] === "예" && !status[`${y} 보낼 예정`]
+// Family는 언제나 "예"다.
+const withPlan = (status, y) => (status[OWNER] === FAMILY ? status[`${y} 보낼 예정`] !== "예" : status[`${y - 1} 받음`] === "예" && !status[`${y} 보낼 예정`])
   ? { ...status, [`${y} 보낼 예정`]: "예" } : status;
 
 // 해 y의 받음/보냄을 고치면 다음 해 DB의 "작년" 기록도 맞춘다. 다음 해 DB에서 따로 고친 답은 그대로 둔다.
@@ -265,12 +266,16 @@ async function change(y, id, plan, move = moveAddress) {
     if (!current.exists()) throw new Error("다른 기기에서 삭제된 사람입니다.");
     const record = upgrade(current.data());
     const read = ([group, key]) => (group ? record[group][key] : record[key]) || "";
-    const items = plan(record, read).filter(item => read(item) !== item[2]);
+    const sending = `${y} 보낼 예정`;
+    let items = plan(record, read).filter(item => read(item) !== item[2]);
     if (!items.length) return;
     const answers = { ...record.status, ...Object.fromEntries(items.filter(i => i[0] === "status").map(i => [i[1], i[2]])) };
-    const sending = `${y} 보낼 예정`;
-    if (items.some(i => i[1] === `${y - 1} 받음`) && !items.some(i => i[1] === sending) && withPlan(answers, y) !== answers)
-      items.push(["status", sending, "예"]);
+    const family = answers[OWNER] === FAMILY;
+    if ((family || (items.some(i => i[1] === `${y - 1} 받음`) && !items.some(i => i[1] === sending))) && withPlan(answers, y) !== answers) {
+      items = items.filter(i => i[1] !== sending);
+      if (record.status[sending] !== "예") items.push(["status", sending, "예"]);
+      if (!items.length) return;
+    }
     const next = data[y + 1] && items.some(i => i[0] === "status") ? await tx.get(doc(peopleOf(y + 1), id)) : null;
     if (!(current.data().v >= VERSION)) tx.update(ref, { v: VERSION, status: record.status });
     tx.update(ref, ...items.flatMap(([group, key, value]) => [group ? new FieldPath(group, key) : new FieldPath(key), value]));
@@ -315,7 +320,7 @@ const actions = {
         const nexts = data[y + 1] ? await Promise.all(blank.map(d => tx.get(doc(peopleOf(y + 1), d.id)))) : [];
         for (const [i, d] of blank.entries()) {
           const record = upgrade(d.data()), answered = { ...record.status, [key]: value };
-          const status = field === "received" ? withPlan(answered, y) : answered;
+          const status = field === "received" || answered[OWNER] === FAMILY ? withPlan(answered, y) : answered;
           tx.update(d.ref, { v: VERSION, status });
           tx.set(doc(history), entry("edit", d.id, record.name, { year: y, changes: statusChanges(record.status, status) }));
           writeNext(tx, nexts[i], record.status, status, y);
@@ -329,7 +334,7 @@ const actions = {
     checkAnswers(answers);
     const { name, address, ...rest } = trimmed(values);
     if (!name || !address) throw new Error("이름과 주소를 입력해 주세요.");
-    if (!answers.owner || !answers.received || !answers.sent) throw new Error("누구 컨택인지, 작년에 받았는지와 보냈는지를 선택해 주세요.");
+    if (!answers.owner || (!answers.received && answers.owner !== FAMILY) || !answers.sent) throw new Error("누구 컨택인지, 작년에 받았는지와 보냈는지를 선택해 주세요.");
     if (!navigator.onLine) throw new Error(explain({ code: "unavailable" }));
     const ref = doc(peopleOf(y)), batch = writeBatch(db);
     batch.set(ref, {
@@ -791,7 +796,7 @@ async function savePeople() {
     }).map((p, i) => ({ ...p, id: doc(oldPeople).id, order: start + i })));
     const jobs = Object.entries(created).flatMap(([y, list]) => [
       batch => batch.set(doc(yearDocs, y), { createdAt: serverTimestamp(), by: email }, { merge: true }),
-      ...list.map(r => batch => batch.set(doc(peopleOf(y), r.id), withoutId(r))),
+      ...list.map(r => batch => batch.set(doc(peopleOf(y), r.id), withoutId(+y === YEAR && r.status[OWNER] === FAMILY ? { ...r, status: withPlan(r.status, YEAR) } : r))),
     ]);
     jobs.push(batch => batch.set(doc(history), entry("import", "", `${fresh.length}명`)));
     for (let i = 0; i < jobs.length; i += 400) {

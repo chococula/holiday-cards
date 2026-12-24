@@ -38,7 +38,8 @@ OWNER = "누구 컨택"  # 화면과 Excel에는 Owner로 표시한다.
 FOLLOW_UP = "Follow up"
 ROW_NUMBERS = {"번호", "순번", "no", "#"}
 VALUES = {"", "예", "아니오"}
-OWNERS = {"", "공통", "Wife", "Husband"}
+FAMILY = "Family"  # 받았는지와 상관없이 항상 보낸다.
+OWNERS = {"", "공통", "Wife", "Husband", FAMILY}
 
 
 class UserError(Exception):
@@ -274,6 +275,17 @@ class AddressBook:
             if row_id not in {p["id"] for p in self.people()}:
                 raise UserError("해당 줄을 찾지 못했습니다. 새로고침해 주세요.")
             self.set_cell(row_id, self.column(self.columns[field]), value)
+            self.keep_family(row_id)
+
+    def keep_family(self, row):
+        """Owner가 Family이면 보낼 예정은 항상 "예"다."""
+        if OWNER not in self.headers:
+            return
+        col = self.headers.index(OWNER)
+        csv = self.path.suffix.lower() == ".csv"
+        value = (self.grid[row] + [""] * (col + 1))[col] if csv else self.ws.cell(row + 1, col + 1).value
+        if text(value) == FAMILY:
+            self.set_cell(row, self.column(self.columns["send"]), "예")
 
     def add(self, values, answers):
         values = {int(c): str(v).strip() for c, v in values.items() if str(v).strip()}
@@ -283,7 +295,7 @@ class AddressBook:
         kinds = {allowed[c] for c in values}
         if "name" not in kinds or "address" not in kinds:
             raise UserError("이름과 주소를 입력해 주세요.")
-        if not answers.get("received") or not answers.get("sent"):
+        if (not answers.get("received") and answers.get("owner") != FAMILY) or not answers.get("sent"):
             raise UserError("작년에 받았는지, 작년에 보냈는지를 선택해 주세요.")
         if not answers.get("owner"):
             raise UserError("누구 컨택인지 선택해 주세요.")
@@ -297,6 +309,7 @@ class AddressBook:
                 self.set_cell(row, self.column("주소") if col == -1 else col, value)
             for field, value in answers.items():
                 self.set_cell(row, self.column(self.columns[field]), value)
+            self.keep_family(row)
 
     def fill(self, row_id, values, answers):
         """비어 있는 항목만 채운다. 이미 있는 내용은 덮어쓰지 않는다."""
@@ -313,6 +326,7 @@ class AddressBook:
                 self.set_cell(row_id, self.column("주소") if col == -1 else col, value)
             for field, value in answers.items():
                 self.set_cell(row_id, self.column(self.columns[field]), value)
+            self.keep_family(row_id)
 
     def extend_formatting(self, row):
         """새 줄에 윗줄 서식을 입히고, Excel 표나 필터 범위도 한 줄 늘린다."""
@@ -367,7 +381,7 @@ class AddressBook:
                 os.remove(tmp)
 
     def export(self):
-        chosen = {p["id"] for p in self.people() if p["status"].get(self.columns["send"]) == "예"}
+        chosen = {p["id"] for p in self.people() if p["status"].get(self.columns["send"]) == "예" or p["status"].get(OWNER) == FAMILY}
         out = io.StringIO(newline="")
         writer = csv.writer(out)
         writer.writerow(self.headers)
