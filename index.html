@@ -191,6 +191,7 @@
       <option value="waiting">아직 안 보낸 사람</option>
       <option value="done">발송 완료</option>
       <option value="followup">Follow up 있는 사람</option>
+      <option value="handout">핸드아웃할 사람</option>
       <optgroup label="미정만 보기">
         <option value="missing">미정 항목 있는 사람</option>
         <option value="blank:received"></option>
@@ -370,7 +371,8 @@ function el(tag, props = {}, ...children) {
   return node;
 }
 
-const choices = field => field === "owner" ? ["공통", "Wife", "Husband", FAMILY] : ["예", "아니오"];
+const choices = field => field === "owner" ? ["공통", "Wife", "Husband", FAMILY]
+  : field === "followup" ? ["예", "아니오", "핸드아웃"] : ["예", "아니오"];
 
 function question(person, field, label) {
   const skip = skips(person, field), always = fixed(person, field);
@@ -639,7 +641,7 @@ async function submitForm(event) {
 
 function summary() {
   const count = v => state.people.filter(p => answer(p, "send") === v).length;
-  $("summary").textContent = `${state.file} · 전체 ${state.people.length}명 · 보낼 사람 ${count("예")} · 안 보낼 사람 ${count("아니오")} · 미정 ${count("")} · 발송 완료 ${state.people.filter(p => answer(p, "done") === "예").length} · Follow up ${state.people.filter(p => answer(p, "followup") === "예").length}`;
+  $("summary").textContent = `${state.file} · 전체 ${state.people.length}명 · 보낼 사람 ${count("예")} · 안 보낼 사람 ${count("아니오")} · 미정 ${count("")} · 발송 완료 ${state.people.filter(p => answer(p, "done") === "예").length} · Follow up ${state.people.filter(p => answer(p, "followup") === "예").length} · 핸드아웃 ${state.people.filter(p => answer(p, "followup") === "핸드아웃").length}`;
   const missing = state.people.filter(incomplete).length;
   $("fill").hidden = !missing;
   $("bulk").hidden = !isWeb || !state.people.length;
@@ -781,6 +783,7 @@ function render() {
     waiting: p => answer(p, "send") === "예" && answer(p, "done") !== "예",
     done: p => answer(p, "done") === "예",
     followup: p => answer(p, "followup") === "예",
+    handout: p => answer(p, "followup") === "핸드아웃",
   }[$("filter").value] || (p => { const field = $("filter").value.slice("blank:".length); return current(p) && !answer(p, field) && !skips(p, field); });
   const owner = $("owner").value;
   for (const option of $("filter").querySelectorAll('[value^="blank:"]'))

@@ -33,7 +33,8 @@ function upgrade(data) {
   }
   return { ...record, v: VERSION };
 }
-const CHOICES = field => field === "owner" ? ["", "공통", "Wife", "Husband", FAMILY] : ["", "예", "아니오"];
+const CHOICES = field => field === "owner" ? ["", "공통", "Wife", "Husband", FAMILY]
+  : field === "followup" ? ["", "예", "아니오", "핸드아웃"] : ["", "예", "아니오"];
 
 let data = {}; // DB의 현재 내용: { 2026: [{ id, name, address, status, other, order }], 2025: … }
 let records = []; // 고른 연도의 명단

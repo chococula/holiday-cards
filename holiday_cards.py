@@ -38,6 +38,7 @@ OWNER = "누구 컨택"  # 화면과 Excel에는 Owner로 표시한다.
 FOLLOW_UP = "Follow up"
 ROW_NUMBERS = {"번호", "순번", "no", "#"}
 VALUES = {"", "예", "아니오"}
+FOLLOW_UPS = VALUES | {"핸드아웃"}
 FAMILY = "Family"  # 받았는지와 상관없이 항상 보낸다.
 OWNERS = {"", "공통", "Wife", "Husband", FAMILY}
 
@@ -157,7 +158,7 @@ def extract(rows, header, names, addresses):
             h = re.sub(r"^(\d\d)Y ", r"20\1 ", h)  # 이 사이트에서 받은 Excel의 "26Y 받음"
             if norm(h) == "owner" and row[c] in OWNERS:
                 h = OWNER
-            valid = is_answer(h) and row[c] in (OWNERS if h == OWNER else VALUES)
+            valid = is_answer(h) and row[c] in (OWNERS if h == OWNER else FOLLOW_UPS if h == FOLLOW_UP else VALUES)
             (status if valid else other)[h] = row[c]
         person = {"name": name, "address": address, "status": status, "other": other}
         if person not in people:
@@ -399,7 +400,7 @@ def dispatch(book, path, data=None):
             return {"year": book.year, "file": book.path.name, **book.describe()}
     answers = data["answers"] if path in ("/api/add", "/api/fill") else {data["field"]: data["value"]}
     if not set(answers) <= set(book.columns) or any(
-            v not in (OWNERS if f == "owner" else VALUES) for f, v in answers.items()):
+            v not in (OWNERS if f == "owner" else FOLLOW_UPS if f == "followup" else VALUES) for f, v in answers.items()):
         raise UserError("잘못된 값입니다.")
     if path == "/api/add":
         book.add(data["values"], answers)
