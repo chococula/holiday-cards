@@ -536,10 +536,9 @@ const questions = () => [["owner", "Owner: 누구 컨택인가요?"], ["received
   ["sent", `${ago(state.year - 1)} 카드를 보냈나요?`], ["receivedNow", `${ago(state.year)} 카드를 받았나요?`],
   ["send", `${ago(state.year)} 카드를 보낼까요?`], ["done", `${ago(state.year)} 카드를 실제로 보냈나요?`],
   ["followup", "Follow up할 것이 있나요?"]].filter(([field]) => state.columns[field]);
-// 나중에 생기는 일이라 빠진 항목으로 묻지 않는다.
+// 새 사람을 추가할 때는 아직 모를 수 있어 비워 둘 수 있다.
 const LATER = ["done", "followup"];
-const askable = () => questions().filter(([field]) => !LATER.includes(field));
-const gaps = p => [...p.missing, ...askable().map(([field]) => field).filter(field => !answer(p, field) && !skips(p, field))].map(key => shortOf(key, p.year || state.year));
+const gaps = p => [...p.missing, ...questions().map(([field]) => field).filter(field => !answer(p, field) && !skips(p, field))].map(key => shortOf(key, p.year || state.year));
 const incomplete = p => gaps(p).length > 0;
 // '미정 항목 있는 사람'으로 볼 때는 무엇이 빠졌는지 이름 아래에 알려준다.
 const missingLine = p => $("filter").value === "missing" && incomplete(p)
@@ -559,7 +558,7 @@ function nextFill() {
   $("fillInfo").textContent = [`남은 사람 ${waiting.length}명`, ...filling.details.map(d => `${d[0]}: ${d[1]}`)].join(" · ");
   $("fillFields").replaceChildren(
     ...state.fields.filter(f => filling.missing.includes(f.kind)).map(fieldInput),
-    ...askable().filter(([field]) => !answer(filling, field) && !skips(filling, field)).map(([field, label]) => fieldChoice(field, label, false)));
+    ...questions().filter(([field]) => !answer(filling, field) && !skips(filling, field)).map(([field, label]) => fieldChoice(field, label, false)));
   $("fillError").textContent = "";
   if (!$("fillDialog").open) $("fillDialog").showModal();
   $("fillFields").querySelector("input, select").focus();
