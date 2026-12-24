@@ -101,11 +101,30 @@
   #webControls { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:12px; }
   #webControls .sub { flex:1 1 220px; }
   /* 휴대폰의 '한 명씩 체크': 한 사람이 한 장이고, 옆으로 밀어 넘긴다. */
-  .deckMenu, .deckNav { display:none; }
+  .deckNav, .menuButton { display:none; }
+  /* 휴대폰: 검색, 필터와 나머지 기능은 아래에서 올라오는 메뉴에 묶는다. */
+  body.phone .menuButton { display:block; }
+  body.phone .views { margin-bottom:12px; }
+  body.phone .views button { padding:8px 4px; min-width:0; white-space:nowrap; font-size:15px; }
+  body.phone .bar, body.phone #webControls { display:none; }
+  .chip { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:12px; padding:4px 4px 4px 12px; border:1px solid var(--line); border-radius:8px; background:var(--card); font-size:14px; }
+  .chip span { min-width:0; overflow-wrap:anywhere; }
+  .chip button { flex:none; min-height:36px; padding:4px 12px; }
+  .sheet { position:fixed; inset:auto 0 0; width:100%; max-width:none; max-height:88vh; max-height:88dvh; margin:0; padding:0 16px; border-width:1px 0 0; border-radius:18px 18px 0 0; overflow-y:auto; overscroll-behavior:contain; }
+  .sheetHead { position:sticky; top:0; z-index:1; display:flex; align-items:center; justify-content:space-between; background:var(--card); padding:12px 0 8px; }
+  .sheetHead h2 { margin:0; }
+  .sheetFoot { position:sticky; bottom:0; z-index:1; background:var(--card); padding:10px 0 calc(12px + env(safe-area-inset-bottom)); }
+  .sheetFoot button { width:100%; min-height:48px; }
+  .sheet h3 { margin:18px 0 8px; font-size:14px; color:var(--sub); }
+  .sheet .sheetHead + section h3 { margin-top:4px; }
+  .finders { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+  .finders label { margin:0; min-width:0; } .finders .whole { grid-column:1 / -1; }
+  .menuRows { border:1px solid var(--line); border-radius:12px; overflow:hidden; }
+  .menuRows > * { display:block; width:100%; margin:0; padding:10px 14px; border:0; border-radius:0; background:var(--bg); color:var(--ink); text-align:left; font-weight:600; }
+  .menuRows > * + * { border-top:1px solid var(--line); }
+  .menuRows > ::after { content:attr(data-hint); display:block; font-size:13px; font-weight:400; color:var(--sub); }
+  .menuRows > .sub { font-weight:400; }
   body.deck main { padding-top:14px; padding-bottom:calc(92px + env(safe-area-inset-bottom)); }
-  body.deck .deckMenu { display:block; width:100%; margin:10px 0; }
-  body.deck .bar { position:static; padding:0 0 12px; }
-  body.deck:not(.menuOpen) .bar, body.deck:not(.menuOpen) #webControls { display:none; }
   body.deck #list { display:flex; align-items:flex-start; gap:12px; overflow-x:auto; overscroll-behavior-x:contain; scroll-snap-type:x mandatory; scrollbar-width:none; }
   body.deck #list::-webkit-scrollbar { display:none; }
   body.deck .person { flex:0 0 100%; min-width:0; margin:0; display:block; scroll-snap-align:start; scroll-snap-stop:always; }
@@ -148,15 +167,16 @@
   <div class="sub" id="summary" aria-live="polite">불러오는 중…</div>
   <div id="webControls" hidden>
     <span class="sub" id="userName"></span>
-    <button id="openVersions" class="primary" type="button">확정 · 날짜별 버전</button>
-    <button id="openHistory" type="button">변경 기록</button>
+    <button id="openVersions" data-hint="오늘 상태를 저장하거나 예전으로 되돌리기" class="primary" type="button">확정 · 날짜별 버전</button>
+    <button id="openHistory" data-hint="누가 언제 무엇을 바꿨는지 보기" type="button">변경 기록</button>
     <button id="logout" type="button">로그아웃</button>
   </div>
   <div class="views" role="group" aria-label="보기 방식">
     <button id="showCards" class="yes" type="button">한 명씩 체크</button>
     <button id="showList" class="yes" type="button">전체 DB 보기</button>
+    <button id="openMenu" class="menuButton" type="button" aria-haspopup="dialog">☰ 메뉴</button>
   </div>
-  <button id="deckMenu" class="deckMenu" type="button" aria-expanded="false">검색 · 필터 · 메뉴</button>
+  <div id="chip" class="chip" hidden><span id="chipText"></span><button id="chipClear" type="button">해제</button></div>
   <div class="bar">
     <input id="search" type="search" placeholder="이름, 주소 검색" aria-label="검색">
     <select id="year" aria-label="연도"></select>
@@ -184,10 +204,10 @@
       <option>Husband</option>
       <option value="">Owner 미정</option>
     </select>
-    <button id="add" class="primary" type="button">새 사람 추가</button>
-    <button id="fill" type="button" hidden></button>
-    <button id="bulk" type="button" hidden>미정 한꺼번에 바꾸기</button>
-    <a class="export" id="exportList" href="/export">발송 명단 저장</a>
+    <button id="add" data-hint="이름, 주소와 받음·보냄 입력" class="primary" type="button">새 사람 추가</button>
+    <button id="fill" data-hint="비어 있는 답을 한 명씩 이어서 입력" type="button" hidden></button>
+    <button id="bulk" data-hint="지금 보이는 사람의 미정을 한 번에 변경" type="button" hidden>미정 한꺼번에 바꾸기</button>
+    <a class="export" id="exportList" data-hint="보낼 사람의 이름과 주소를 파일로 받기" href="/export">발송 명단 저장</a>
   </div>
   <div id="notice" role="status" hidden></div>
   <div id="error" role="alert" hidden></div>
@@ -199,6 +219,19 @@
   </nav>
   </div>
 </main>
+<dialog id="menu" class="sheet" aria-labelledby="menuTitle">
+  <div class="sheetHead"><h2 id="menuTitle">메뉴</h2><button id="closeMenu" type="button">닫기</button></div>
+  <section><h3>찾기</h3><div class="finders">
+    <label class="whole" data-slot="search">이름, 주소 검색</label>
+    <label class="whole" data-slot="filter">누구를 볼까요?</label>
+    <label data-slot="owner">Owner</label>
+    <label data-slot="year">연도</label>
+  </div></section>
+  <section><h3>명단 입력</h3><div class="menuRows" data-slot="add fill bulk"></div></section>
+  <section><h3>기록과 저장</h3><div class="menuRows" data-slot="openHistory openVersions exportList"></div></section>
+  <section id="menuAccount"><h3>계정</h3><div class="menuRows" data-slot="userName logout"></div></section>
+  <div class="sheetFoot"><button id="menuDone" class="primary" type="button"></button></div>
+</dialog>
 <dialog id="historyDialog" aria-labelledby="historyTitle">
   <h2 id="historyTitle"></h2>
   <div id="historyList" aria-live="polite"></div>
@@ -624,13 +657,43 @@ function deckScrolled() {
   deckShow();
 }
 
+// ---------- 휴대폰: 메뉴 ----------
+// 버튼과 입력칸은 하나뿐이고, 화면 너비에 따라 원래 자리와 메뉴 사이를 옮겨 다닌다.
+const slots = [...document.querySelectorAll("#menu [data-slot]")].map(slot => [slot, slot.dataset.slot.split(" ").map($)]);
+const homes = [$("webControls"), document.querySelector(".bar")].map(home => [home, [...home.children]]);
+
+function arrange() {
+  document.body.classList.toggle("phone", phone.matches);
+  if (phone.matches) for (const [slot, nodes] of slots) slot.append(...nodes);
+  else {
+    $("menu").close();
+    for (const [home, nodes] of homes) home.append(...nodes);
+  }
+}
+
+// 메뉴를 닫아도 어떤 조건으로 보고 있는지 알 수 있게 한다.
+function showConditions() {
+  const query = $("search").value.trim(), name = id => $(id).selectedOptions[0].textContent;
+  const on = [...(query ? [`'${query}' 검색`] : []), ...($("filter").value !== "all" ? [name("filter")] : []), ...($("owner").value !== "all" ? [name("owner")] : [])];
+  $("chip").hidden = !phone.matches || !on.length;
+  $("chipText").textContent = `${on.join(" · ")}: ${visible.length}명`;
+  $("menuDone").textContent = on.length ? `${visible.length}명 보기` : "명단 보기";
+}
+
+function clearConditions() {
+  $("search").value = "";
+  $("filter").value = $("owner").value = "all";
+  $("notice").hidden = true;
+  deckFirst();
+  render();
+}
+
 // 검색이나 필터를 바꾸면 첫 번째 사람부터 보여준다.
 function deckFirst() { deckId = null; deckIndex = 0; }
 
 function render() {
   document.body.classList.toggle("full", listView);
   document.body.classList.toggle("deck", isDeck());
-  $("deckMenu").textContent = filtering() || $("search").value.trim() ? "검색 · 필터 · 메뉴 (필터 켜짐)" : "검색 · 필터 · 메뉴";
   $("showCards").setAttribute("aria-pressed", !listView);
   $("showList").setAttribute("aria-pressed", listView);
   const query = $("search").value.trim().toLowerCase();
@@ -659,6 +722,7 @@ function render() {
     : "조건에 맞는 사람이 없습니다. 검색어나 필터를 바꿔 보세요." }));
   if (focused) [...$("list").querySelectorAll(".cell")].find(c => c.dataset.cell === focused)?.focus();
   deckPlace();
+  showConditions();
   summary();
 }
 
@@ -749,8 +813,18 @@ $("filter").onchange = $("owner").onchange = () => { $("notice").hidden = true; 
 $("list").addEventListener("scroll", deckScrolled, { passive: true });
 $("deckPrev").onclick = () => deckMove(-1);
 $("deckNext").onclick = () => deckMove(1);
-$("deckMenu").onclick = () => $("deckMenu").setAttribute("aria-expanded", document.body.classList.toggle("menuOpen"));
-phone.onchange = render;
+$("openMenu").onclick = () => { $("menu").showModal(); $("menu").scrollTop = 0; };
+$("closeMenu").onclick = $("menuDone").onclick = () => $("menu").close();
+$("chipClear").onclick = clearConditions;
+$("menuAccount").hidden = !isWeb;
+if (!isWeb) for (const id of ["openHistory", "openVersions"]) $(id).hidden = true;
+// 기능을 고르면 메뉴를 먼저 닫고, 메뉴 바깥을 눌러도 닫는다.
+$("menu").addEventListener("click", event => {
+  if (event.target.closest(".menuRows button, .menuRows a") || (event.target === $("menu") && event.clientY < $("menu").getBoundingClientRect().top)) $("menu").close();
+}, true);
+$("search").addEventListener("keydown", event => { if (event.key === "Enter" && $("menu").open) $("menu").close(); });
+arrange();
+phone.onchange = () => { arrange(); render(); };
 addEventListener("resize", deckPlace);
 function setYear(mode) {
   yearMode = mode;
