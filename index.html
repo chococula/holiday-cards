@@ -111,7 +111,7 @@
   body.phone .views button { padding:8px 4px; min-width:0; white-space:nowrap; font-size:15px; }
   body.phone .bar, body.phone #webControls { display:none; }
   .chip { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:12px; padding:4px 4px 4px 12px; border:1px solid var(--line); border-radius:8px; background:var(--card); font-size:14px; }
-  .chip span { min-width:0; overflow-wrap:anywhere; }
+  .chip span { flex:1; min-width:0; overflow-wrap:anywhere; }
   .chip button { flex:none; min-height:36px; padding:4px 12px; }
   .sheet { position:fixed; inset:auto 0 0; width:100%; max-width:none; max-height:88vh; max-height:88dvh; margin:0; padding:0 16px; border-width:1px 0 0; border-radius:18px 18px 0 0; overflow-y:auto; overscroll-behavior:contain; }
   .sheetHead { position:sticky; top:0; z-index:1; display:flex; align-items:center; justify-content:space-between; background:var(--card); padding:12px 0 8px; }
@@ -148,6 +148,7 @@
     <p>허용된 Google 계정으로 로그인하면 명단을 볼 수 있습니다.</p>
     <button id="loginButton" class="primary" type="button" hidden>Google로 로그인</button>
     <button id="logoutDenied" type="button" hidden>다른 계정으로 로그인</button>
+    <p id="inApp" hidden>카카오톡 같은 앱 안에서는 Google 로그인이 막힙니다. 이 앱의 메뉴에서 <strong>다른 브라우저로 열기</strong>를 눌러 Safari나 Chrome으로 열어 주세요.</p>
     <div class="sub" id="loginStatus" role="status">연결하는 중…</div>
   </section>
   <section id="start" class="panel" hidden>
@@ -179,7 +180,7 @@
     <button id="showList" class="yes" type="button">전체 DB 보기</button>
     <button id="openMenu" class="menuButton" type="button" aria-haspopup="dialog">☰ 메뉴</button>
   </div>
-  <div id="chip" class="chip" hidden><span id="chipText"></span><button id="chipClear" type="button">해제</button></div>
+  <div id="chip" class="chip" hidden><span id="chipText"></span><button id="chipShare" type="button">링크 보내기</button><button id="chipClear" type="button">해제</button></div>
   <div class="bar">
     <input id="search" type="search" placeholder="이름, 주소 검색" aria-label="검색">
     <select id="year" aria-label="연도"></select>
@@ -211,6 +212,7 @@
     <button id="add" data-hint="이름, 주소와 받음·보냄 입력" class="primary" type="button">새 사람 추가</button>
     <button id="fill" data-hint="비어 있는 답을 한 명씩 이어서 입력" type="button" hidden></button>
     <button id="bulk" data-hint="지금 보이는 사람의 미정을 한 번에 변경" type="button" hidden>미정 한꺼번에 바꾸기</button>
+    <button id="share" type="button" data-hint="지금 고른 필터 그대로 열리는 링크">이 화면 링크 보내기</button>
     <a class="export" id="exportList" data-hint="보낼 사람의 이름과 주소를 파일로 받기" href="/export">발송 명단 저장</a>
   </div>
   <div id="notice" role="status" hidden></div>
@@ -232,7 +234,7 @@
     <label data-slot="year">연도</label>
   </div></section>
   <section><h3>명단 입력</h3><div class="menuRows" data-slot="add fill bulk"></div></section>
-  <section><h3>기록과 저장</h3><div class="menuRows" data-slot="openHistory openVersions exportList"></div></section>
+  <section><h3>기록과 저장</h3><div class="menuRows" data-slot="share openHistory openVersions exportList"></div></section>
   <section id="menuAccount"><h3>계정</h3><div class="menuRows" data-slot="userName logout"></div></section>
   <div class="sheetFoot"><button id="menuDone" class="primary" type="button"></button></div>
 </dialog>
@@ -647,7 +649,8 @@ function summary() {
 let visible = []; // 지금 화면에 보이는 사람
 // 휴대폰에서는 카드로, 넓은 화면에서는 표로 시작한다.
 const phone = matchMedia("(max-width: 700px)");
-let listView = location.hash ? location.hash !== "#cards" : !phone.matches;
+const viewIn = link => link.has("list") || (!link.has("cards") && !phone.matches);
+let listView = viewIn(new URLSearchParams(location.hash.slice(1)));
 
 // ---------- 휴대폰: 한 장씩 넘기기 ----------
 const isDeck = () => phone.matches && !listView;
@@ -684,6 +687,49 @@ function deckScrolled() {
   deckShow();
 }
 
+// ---------- 필터가 담긴 링크 ----------
+// 예: #year=2026&filter=followup&owner=Wife. 링크를 받은 사람도 허용된 계정으로 로그인해야 볼 수 있다.
+let linkYear = null;
+
+function readLink() {
+  const link = new URLSearchParams(location.hash.slice(1));
+  for (const id of ["filter", "owner"])
+    $(id).value = link.has(id) && [...$(id).options].some(o => o.value === link.get(id)) ? link.get(id) : "all";
+  $("search").value = link.get("search") || "";
+  linkYear = +link.get("year") || null;
+  listView = viewIn(link);
+}
+
+function makeLink() {
+  const link = new URLSearchParams();
+  if (typeof yearMode === "number") link.set("year", yearMode);
+  for (const id of ["filter", "owner"]) if ($(id).value !== "all") link.set(id, $(id).value);
+  if ($("search").value.trim()) link.set("search", $("search").value.trim());
+  // 보통은 받는 기기에 맞춰 열고(휴대폰은 카드), 여러 연도가 섞였을 때만 표로 열게 한다.
+  if (visible.some(p => p.year !== state.year)) link.set("list", "");
+  return `${location.origin}${location.pathname}#${link}`;
+}
+
+async function share() {
+  const url = makeLink();
+  if (phone.matches && navigator.share) {
+    try {
+      return await navigator.share({ title: "홀리데이 카드 명단", url });
+    } catch (error) {
+      if (error.name === "AbortError") return; // 보내기를 취소했다.
+    }
+  }
+  try {
+    await navigator.clipboard.writeText(url);
+    showNotice(`링크를 복사했습니다. 메시지에 붙여 넣으세요. 열면 지금처럼 ${visible.length}명이 보입니다.`);
+  } catch {
+    prompt("이 링크를 복사해 주세요.", url);
+  }
+}
+
+// 조건을 직접 바꾸면 주소에 남은 링크의 조건은 지운다.
+const plainHash = () => history.replaceState(null, "", listView ? "#list" : "#cards");
+
 // ---------- 휴대폰: 메뉴 ----------
 // 버튼과 입력칸은 하나뿐이고, 화면 너비에 따라 원래 자리와 메뉴 사이를 옮겨 다닌다.
 const slots = [...document.querySelectorAll("#menu [data-slot]")].map(slot => [slot, slot.dataset.slot.split(" ").map($)]);
@@ -711,6 +757,7 @@ function clearConditions() {
   $("search").value = "";
   $("filter").value = $("owner").value = "all";
   $("notice").hidden = true;
+  plainHash();
   deckFirst();
   render();
 }
@@ -818,6 +865,11 @@ function receive(data) {
   const sameList = !listView && !filtering() && data.people.length > 0 && state.people.length === data.people.length &&
     data.people.every((p, i) => p.id === state.people[i].id);
   state = data;
+  if (linkYear) {
+    const y = linkYear;
+    linkYear = null;
+    if (state.yearOptions.includes(y)) return setYear(y);
+  }
   if (!listView && typeof yearMode === "string") yearMode = state.year;
   fillYears();
   $("title").textContent = `${state.year} 홀리데이 카드 명단`;
@@ -840,8 +892,8 @@ async function load() {
   }
 }
 
-$("search").oninput = () => { deckFirst(); render(); };
-$("filter").onchange = $("owner").onchange = () => { $("notice").hidden = true; deckFirst(); render(); };
+$("search").oninput = () => { plainHash(); deckFirst(); render(); };
+$("filter").onchange = $("owner").onchange = () => { $("notice").hidden = true; plainHash(); deckFirst(); render(); };
 $("list").addEventListener("scroll", deckScrolled, { passive: true });
 $("deckPrev").onclick = () => deckMove(-1);
 $("deckNext").onclick = () => deckMove(1);
@@ -856,6 +908,14 @@ $("menu").addEventListener("click", event => {
 }, true);
 $("search").addEventListener("keydown", event => { if (event.key === "Enter" && $("menu").open) $("menu").close(); });
 arrange();
+$("share").hidden = $("chipShare").hidden = !isWeb;
+$("share").onclick = $("chipShare").onclick = share;
+$("inApp").hidden = !/KAKAOTALK|NAVER\(|Instagram|FBAN|FBAV|Line\//i.test(navigator.userAgent);
+if (isWeb) {
+  readLink();
+  // 이미 열려 있는 탭에서 링크를 눌렀을 때
+  addEventListener("hashchange", () => { readLink(); deckFirst(); if (state.year) setYear(linkYear && state.yearOptions.includes(linkYear) ? linkYear : listView ? "all" : state.thisYear); linkYear = null; });
+}
 phone.onchange = () => { arrange(); render(); };
 addEventListener("resize", deckPlace);
 function setYear(mode) {
@@ -876,7 +936,7 @@ function fillYears() {
 
 function switchView(list) {
   listView = list;
-  history.replaceState(null, "", list ? "#list" : "#cards");
+  plainHash();
   if (list) {
     // '전체' DB이므로 걸려 있던 검색과 필터를 푼다.
     $("search").value = "";
@@ -885,7 +945,7 @@ function switchView(list) {
   if (isWeb) return setYear(list ? "all" : typeof yearMode === "string" ? state.thisYear : yearMode);
   render();
 }
-$("year").onchange = () => setYear($("year").value === "all" ? "all" : +$("year").value);
+$("year").onchange = () => { setYear($("year").value === "all" ? "all" : +$("year").value); plainHash(); };
 $("formYear").onchange = () => {
   const kept = formData($("fields"));
   setYear(+$("formYear").value);
